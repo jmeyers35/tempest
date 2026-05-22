@@ -137,7 +137,7 @@ config := simulator.SimulatorConfig{
     MaxTicks:          1000,                // Simulation limit
     FailureProbability: 0.1,                // Experimental helper field; not automatically applied
     EnableEventJitter:  true,               // Add timing variation
-    FaultConfigs:      []FaultConfig{...},  // Fault injection rules
+    FaultConfigs:      []simulator.FaultConfig{...},  // Fault injection rules
 }
 ```
 
@@ -180,11 +180,8 @@ sim.RegisterInvariant(PaymentWorkflow, simulator.Invariant{
 ### Building and Testing
 
 ```bash
-# Build the project
-go build .
-
-# Run the main application
-go run .
+# Build all packages
+go build ./...
 
 # Run all tests
 go test ./...
