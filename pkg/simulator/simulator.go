@@ -449,7 +449,7 @@ func (s *Simulator) Run(wf any, input ...any) error {
 	s.wfStarted = make(chan struct{})
 	s.wfCompleted = make(chan struct{})
 
-	s.scheduleTickCallbacks(wf)
+	s.scheduleNextTickCallback(wf)
 
 	s.recordEvent(EventWorkflowStart, s.startTime, "Workflow execution started")
 	s.testenv.ExecuteWorkflow(wf, input...)
@@ -467,30 +467,41 @@ func (s *Simulator) Run(wf any, input ...any) error {
 	return nil
 }
 
-func (s *Simulator) scheduleTickCallbacks(wf any) {
+func (s *Simulator) scheduleNextTickCallback(wf any) {
 	maxTicks := s.config.MaxTicks
 	if maxTicks <= 0 {
 		maxTicks = MAX_TICKS
 	}
 
-	for tick := 1; tick <= maxTicks; tick++ {
-		tick := tick
-		delay := time.Duration(tick) * s.tickIncrement
-		s.testenv.RegisterDelayedCallback(func() {
-			if s.runErr != nil {
-				return
-			}
-
-			s.ticks = tick
-			s.currentTime = s.startTime.Add(delay)
-			s.recordEvent(EventTick, s.currentTime, fmt.Sprintf("Tick %d processed at %v", tick, s.currentTime))
-			s.faultInjector.ProcessFaultInjection()
-
-			if err := s.checkInvariants(wf); err != nil {
-				s.runErr = fmt.Errorf("invariant check failed during tick: %w", err)
-			}
-		}, delay)
+	nextTick := s.ticks + 1
+	if nextTick > maxTicks || s.runErr != nil {
+		return
 	}
+
+	s.testenv.RegisterDelayedCallback(func() {
+		if s.runErr != nil || s.testenv.IsWorkflowCompleted() {
+			return
+		}
+
+		s.ticks = nextTick
+		s.currentTime = s.startTime.Add(time.Duration(s.ticks) * s.tickIncrement)
+		s.recordEvent(EventTick, s.currentTime, fmt.Sprintf("Tick %d processed at %v", s.ticks, s.currentTime))
+		s.faultInjector.ProcessFaultInjection()
+
+		if err := s.checkInvariants(wf); err != nil {
+			s.runErr = fmt.Errorf("invariant check failed during tick: %w", err)
+			s.testenv.CancelWorkflow()
+			return
+		}
+
+		if s.ticks >= maxTicks {
+			s.runErr = fmt.Errorf("simulation stopped at max ticks: %d", maxTicks)
+			s.testenv.CancelWorkflow()
+			return
+		}
+
+		s.scheduleNextTickCallback(wf)
+	}, s.tickIncrement)
 }
 
 func (s *Simulator) recordEvent(eventType EventType, timestamp time.Time, details string) {
@@ -556,7 +567,7 @@ func (s *Simulator) processEvent(event *Event, wf any) error {
 
 func (s *Simulator) tick() {
 	// Upstream Temporal Go SDK owns test time progression. Ticks are scheduled
-	// through RegisterDelayedCallback in scheduleTickCallbacks.
+	// through RegisterDelayedCallback in scheduleNextTickCallback.
 }
 
 // InvariantFailureError represents an invariant failure

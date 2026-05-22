@@ -19,6 +19,14 @@ func failingWorkflow(ctx workflow.Context) error {
 	return errors.New("workflow failed intentionally")
 }
 
+func loopingSleepWorkflow(ctx workflow.Context) error {
+	for {
+		if err := workflow.Sleep(ctx, time.Hour); err != nil {
+			return err
+		}
+	}
+}
+
 func TestRunCompletesWorkflowThatSleepsUsingUpstreamTimeSkipping(t *testing.T) {
 	config := DefaultConfig()
 	config.Seed = 123
@@ -57,6 +65,22 @@ func TestRunReturnsInvariantFailureFromScheduledTick(t *testing.T) {
 	var invariantErr *InvariantFailureError
 	require.ErrorAs(t, err, &invariantErr)
 	require.Equal(t, "deliberate invariant failure", invariantErr.InvariantName)
+}
+
+func TestRunStopsAtMaxTicks(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+	config.TickIncrement = time.Minute
+	config.MaxTicks = 2
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(loopingSleepWorkflow)
+
+	err = sim.Run(loopingSleepWorkflow)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "simulation stopped at max ticks: 2")
+	require.Equal(t, 2, sim.ticks)
 }
 
 func TestRunReturnsWorkflowError(t *testing.T) {
