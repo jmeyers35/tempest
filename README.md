@@ -211,7 +211,7 @@ go run examples/fault-injection/*.go
 
 Tempest creates a controlled simulation environment where:
 
-1. **Time is deterministic** - advanced manually through discrete ticks
+1. **Time is deterministic** — upstream Temporal test time triggers scheduled tick callbacks at configured intervals.
 2. **Events are ordered** - priority queue ensures consistent execution
 3. **Randomness is seeded** - same seed produces identical results  
 4. **Fault configuration/history exists** - automatic activity failure, timeout, latency, and custom-error application is follow-up work
