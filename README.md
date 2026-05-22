@@ -58,7 +58,6 @@ func main() {
     config := simulator.DefaultConfig()
     config.Seed = 12345
     config.TickIncrement = 1 * time.Minute
-    config.FailureProbability = 0.1
 
     sim := simulator.New(config)
 
@@ -104,7 +103,7 @@ func main() {
 - Uses Temporal's `TestWorkflowEnvironment` for isolation
 - **Zero code changes** to existing workflows
 - **Activity mocking** and behavior configuration
-- **Retry policy support** - test timeout and retry scenarios
+- **Retry policy compatibility** - run workflows that use Temporal retry policies; automatic timeout injection is planned
 
 ## Examples
 
@@ -129,7 +128,7 @@ config := simulator.SimulatorConfig{
     Seed:              12345,                // Reproducibility seed
     TickIncrement:     1 * time.Minute,     // Time progression rate
     MaxTicks:          1000,                // Simulation limit
-    FailureProbability: 0.1,                // 10% random failure rate
+    FailureProbability: 0.1,                // Experimental helper field; not automatically applied
     EnableEventJitter:  true,               // Add timing variation
     FaultConfigs:      []FaultConfig{...},  // Fault injection rules
 }
@@ -216,7 +215,7 @@ This approach enables testing scenarios that would be nearly impossible to repro
 
 ### Development and Testing
 - **Unit testing** workflows with comprehensive coverage
-- **Integration testing** with realistic fault conditions
+- **Integration testing** with explicit fault-scenario modeling
 - **Regression testing** with deterministic results
 
 ### Production Readiness
@@ -235,7 +234,7 @@ This approach enables testing scenarios that would be nearly impossible to repro
 - **Start simple** - begin with basic scenarios before adding complexity
 - **Use realistic seeds** - different seeds reveal different failure modes
 - **Define clear invariants** - specify business rules that must always hold
-- **Model real failure rates** - use production data to configure fault injection
+- **Model fault scenarios** - use production data to design explicit fault configurations
 
 ### Debugging
 - **Use consistent seeds** - reproduce issues reliably during debugging
