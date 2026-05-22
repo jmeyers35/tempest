@@ -9,6 +9,8 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
+const activityStartToCloseTimeout = 30 * time.Second
+
 // PaymentState represents the state of a payment transaction
 type PaymentState struct {
 	OrderID           string
@@ -113,6 +115,9 @@ func (w *PaymentWorkflow) ProcessPayment(ctx workflow.Context) (*PaymentResult, 
 
 func (w *PaymentWorkflow) validateCustomer(ctx workflow.Context) error {
 	var result bool
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: activityStartToCloseTimeout,
+	})
 
 	err := workflow.ExecuteActivity(ctx,
 		"ValidateCustomer",
@@ -133,6 +138,9 @@ func (w *PaymentWorkflow) validateCustomer(ctx workflow.Context) error {
 
 func (w *PaymentWorkflow) reserveFunds(ctx workflow.Context) error {
 	var reservationID string
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: activityStartToCloseTimeout,
+	})
 
 	err := workflow.ExecuteActivity(ctx,
 		"ReserveFunds",
@@ -159,7 +167,7 @@ func (w *PaymentWorkflow) processChargeWithRetries(ctx workflow.Context) error {
 	}
 
 	activityOptions := workflow.ActivityOptions{
-		StartToCloseTimeout: 30 * time.Second,
+		StartToCloseTimeout: activityStartToCloseTimeout,
 		RetryPolicy:         retryPolicy,
 	}
 
@@ -189,6 +197,9 @@ func (w *PaymentWorkflow) releaseReservation(ctx workflow.Context) {
 	}
 
 	// Best effort release - we don't want to fail the workflow if this fails
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: activityStartToCloseTimeout,
+	})
 	workflow.ExecuteActivity(ctx,
 		"ReleaseReservation",
 		w.State.ReservationID,
@@ -198,6 +209,10 @@ func (w *PaymentWorkflow) releaseReservation(ctx workflow.Context) {
 }
 
 func (w *PaymentWorkflow) sendNotifications(ctx workflow.Context) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: activityStartToCloseTimeout,
+	})
+
 	// Send customer notification
 	workflow.ExecuteActivity(ctx,
 		"SendCustomerNotification",
@@ -219,6 +234,9 @@ func (w *PaymentWorkflow) sendNotifications(ctx workflow.Context) {
 
 func (w *PaymentWorkflow) updateMerchantAccount(ctx workflow.Context) error {
 	var success bool
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: activityStartToCloseTimeout,
+	})
 
 	err := workflow.ExecuteActivity(ctx,
 		"UpdateMerchantAccount",

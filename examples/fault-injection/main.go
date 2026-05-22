@@ -40,8 +40,16 @@ func main() {
 
 	// Create workflow for fault injection testing
 	wf := &PaymentWorkflow{}
+	activities := &PaymentActivities{}
 
 	sim.RegisterWorkflow(wf.ProcessPayment)
+	sim.RegisterActivity(activities.ValidateCustomer)
+	sim.RegisterActivity(activities.ReserveFunds)
+	sim.RegisterActivity(activities.ProcessCharge)
+	sim.RegisterActivity(activities.ReleaseReservation)
+	sim.RegisterActivity(activities.SendCustomerNotification)
+	sim.RegisterActivity(activities.SendMerchantNotification)
+	sim.RegisterActivity(activities.UpdateMerchantAccount)
 
 	// Add multiple invariants
 	sim.RegisterInvariant(wf.ProcessPayment, simulator.Invariant{

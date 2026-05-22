@@ -2,7 +2,7 @@
 
 **Deterministic Simulation Testing for Temporal Workflows**
 
-Tempest is a powerful testing framework that enables comprehensive, deterministic testing of Temporal workflows through controlled simulation and fault injection. Build confidence in your distributed systems by testing thousands of scenarios that would be impossible to reproduce in traditional testing environments.
+Tempest is a testing framework for deterministic Temporal workflow simulation. It currently focuses on reproducible execution, event history, invariant checks, and fault configuration/history, with deeper automatic activity fault injection on the roadmap.
 
 ## Why Tempest?
 
@@ -16,7 +16,7 @@ Testing distributed workflows is notoriously difficult. Traditional approaches s
 Tempest solves these problems by providing:
 
 ✅ **Deterministic execution** - same seed, same results, every time  
-✅ **Comprehensive fault injection** - test realistic failure scenarios  
+✅ **Fault scenario modeling** - configure and record injected fault scenarios, with automatic activity fault behavior evolving  
 ✅ **Business invariant validation** - ensure correctness under all conditions  
 ✅ **Reproducible results** - debug issues with confidence  
 
@@ -88,16 +88,16 @@ func main() {
 - **Manual time advancement** through configurable ticks
 - **Event-driven simulation** with priority-based scheduling
 
-### 💥 Comprehensive Fault Injection  
-- **Activity-level failures** - timeouts, errors, custom exceptions
-- **Network simulation** - delays, partitions, connectivity issues
-- **Configurable probabilities** - model real-world failure rates
-- **Manual fault injection** - target specific scenarios
+### 💥 Fault Injection (current + roadmap)  
+- **Fault configuration and history** - define fault types and inspect what was injected
+- **Manual fault injection** - record targeted activity and network scenarios
+- **Activity-level behavior** - activity failure/timeout injection is a follow-up area
+- **Network simulation** - richer delay, partition, and connectivity behavior is on the roadmap
 
 ### 🔍 Business Logic Validation
 - **Invariant checking** - validate business rules at each simulation step
 - **State mutation tracking** - monitor workflow state changes
-- **Activity call monitoring** - track invocations, results, and latencies
+- **Activity call monitoring** - detailed invocation/result/latency tracking is planned
 - **Complete audit trail** - full event history for debugging
 
 ### 🏗️ Temporal Integration
@@ -118,7 +118,7 @@ The [`examples/payment-processing/`](examples/payment-processing/) demonstrates 
 
 ### Advanced Fault Injection  
 
-The [`examples/fault-injection/`](examples/fault-injection/) shows comprehensive fault injection patterns and reporting.
+The [`examples/fault-injection/`](examples/fault-injection/) shows fault configuration/history reporting alongside normal Temporal activity execution.
 
 ## Configuration
 
