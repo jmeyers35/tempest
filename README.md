@@ -59,24 +59,31 @@ func main() {
     config.Seed = 12345
     config.TickIncrement = 1 * time.Minute
 
-    sim := simulator.New(config)
+    sim, err := simulator.NewWithConfig(config)
+    if err != nil {
+        panic(err)
+    }
 
     // Register your workflow and activities
     sim.RegisterWorkflow(PaymentWorkflow)
     sim.RegisterActivity(ProcessPayment)
 
+    paymentAmount := 100
+
     // Add business invariants
     sim.RegisterInvariant(PaymentWorkflow, simulator.Invariant{
         Name: "payment amount must be positive",
         Check: func() bool {
-            return amount > 0
+            return paymentAmount > 0
         },
     })
 
     // Run the simulation
-    result := sim.Run(PaymentWorkflow, 100)
-    
-    fmt.Printf("Simulation completed: %+v\n", result)
+    if err := sim.Run(PaymentWorkflow, paymentAmount); err != nil {
+        panic(err)
+    }
+
+    fmt.Println("Simulation completed")
 }
 ```
 
@@ -95,7 +102,7 @@ func main() {
 
 ### 🔍 Business Logic Validation
 - **Invariant checking** - validate business rules at each simulation step
-- **State mutation tracking** - monitor workflow state changes
+- **Event and fault history tracking** - inspect simulator execution and injected fault records
 - **Activity call monitoring** - detailed invocation/result/latency tracking is planned
 - **Complete audit trail** - full event history for debugging
 
@@ -232,7 +239,7 @@ This approach enables testing scenarios that would be nearly impossible to repro
 
 ### Test Design
 - **Start simple** - begin with basic scenarios before adding complexity
-- **Use realistic seeds** - different seeds reveal different failure modes
+- **Use consistent seeds** - reproduce user-modeled scenarios reliably
 - **Define clear invariants** - specify business rules that must always hold
 - **Model fault scenarios** - use production data to design explicit fault configurations
 
