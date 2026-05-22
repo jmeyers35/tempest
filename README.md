@@ -45,6 +45,10 @@ import (
 // Your existing Temporal workflow
 func PaymentWorkflow(ctx workflow.Context, amount int) error {
     // Standard Temporal workflow code
+    ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+        StartToCloseTimeout: time.Minute,
+    })
+
     return workflow.ExecuteActivity(ctx, ProcessPayment, amount).Get(ctx, nil)
 }
 
@@ -91,7 +95,7 @@ func main() {
 
 ### 🎯 Deterministic Testing
 - **Reproducible results** using seeded randomness
-- **Manual time advancement** through configurable ticks
+- **Deterministic tick callbacks** at configurable intervals
 - **Event-driven simulation** with priority-based scheduling
 
 ### 💥 Fault Injection (current + roadmap)  
