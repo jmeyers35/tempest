@@ -1,0 +1,84 @@
+package simulator
+
+import (
+	"errors"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/workflow"
+)
+
+func sleepingWorkflow(ctx workflow.Context) error {
+	return workflow.Sleep(ctx, time.Hour)
+}
+
+func failingWorkflow(ctx workflow.Context) error {
+	return errors.New("workflow failed intentionally")
+}
+
+func TestRunCompletesWorkflowThatSleepsUsingUpstreamTimeSkipping(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+	config.TickIncrement = time.Minute
+	config.MaxTicks = 120
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(sleepingWorkflow)
+
+	err = sim.Run(sleepingWorkflow)
+	require.NoError(t, err)
+	require.NotEmpty(t, sim.GetEventHistory())
+}
+
+func TestRunReturnsInvariantFailureFromScheduledTick(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+	config.TickIncrement = time.Minute
+	config.MaxTicks = 120
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(sleepingWorkflow)
+	sim.RegisterInvariant(sleepingWorkflow, Invariant{
+		Name: "deliberate invariant failure",
+		Check: func() bool {
+			return false
+		},
+	})
+
+	err = sim.Run(sleepingWorkflow)
+	require.Error(t, err)
+
+	var invariantErr *InvariantFailureError
+	require.ErrorAs(t, err, &invariantErr)
+	require.Equal(t, "deliberate invariant failure", invariantErr.InvariantName)
+}
+
+func TestRunReturnsWorkflowError(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+	config.TickIncrement = time.Minute
+	config.MaxTicks = 10
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(failingWorkflow)
+
+	err = sim.Run(failingWorkflow)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "workflow failed intentionally")
+}
+
+func TestTemporalSDKResolvesToUpstreamModule(t *testing.T) {
+	cmd := exec.Command("go", "list", "-m", "go.temporal.io/sdk")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+
+	resolved := strings.TrimSpace(string(output))
+	require.Contains(t, resolved, "go.temporal.io/sdk v")
+	require.NotContains(t, resolved, "=> ./sdk-go")
+}
