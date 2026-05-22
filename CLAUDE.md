@@ -53,7 +53,7 @@ Tempest is a Temporal workflow simulator built in Go that provides deterministic
 
 ### Development Notes
 
-- Uses a local Temporal SDK replacement (`replace go.temporal.io/sdk => ./sdk-go`)
+- Uses the upstream Temporal Go SDK; `sdk-go/` is historical/unused unless explicitly reintroduced
 - Maximum simulation limit of 1,000,000 ticks to prevent infinite loops
 - Supports multiple examples: basic, payment-processing, fault-injection, race-condition
 - Built with Justfile for command management

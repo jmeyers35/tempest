@@ -80,6 +80,7 @@ func TestRunReturnsInvariantFailureAfterWorkflowCompletion(t *testing.T) {
 	var invariantErr *InvariantFailureError
 	require.ErrorAs(t, err, &invariantErr)
 	require.Equal(t, "final invariant failure", invariantErr.InvariantName)
+	require.Equal(t, time.Unix(0, 0).UTC().Add(time.Hour), invariantErr.Timestamp)
 }
 
 func TestRunReturnsInvariantFailureFromScheduledTick(t *testing.T) {
