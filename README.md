@@ -137,14 +137,20 @@ config := simulator.SimulatorConfig{
 
 ### Activity Behavior Configuration
 
+`RegisterActivityWithBehavior` currently configures static Temporal test mock returns. `ReturnValue` and `ErrorOnly` affect the mock result; failure, timeout, latency, and custom-error fields are planned/experimental metadata and are not automatically applied yet.
+
 ```go
 sim.RegisterActivityWithBehavior(ProcessPayment, simulator.ActivityBehavior{
-    Name:         "ProcessPayment",
-    FailureRate:  0.1,                     // 10% failure rate
-    TimeoutRate:  0.05,                    // 5% timeout rate
-    MinLatency:   50 * time.Millisecond,   // Minimum response time
-    MaxLatency:   200 * time.Millisecond,  // Maximum response time
-    CustomErrors: []error{                 // Domain-specific errors
+    Name:        "ProcessPayment",
+    ReturnValue: paymentResult, // Static result returned by the activity mock
+    ErrorOnly:   false,         // Set true for activities that return only error
+
+    // Planned/experimental metadata; recorded but not automatically applied today.
+    FailureRate:  0.1,
+    TimeoutRate:  0.05,
+    MinLatency:   50 * time.Millisecond,
+    MaxLatency:   200 * time.Millisecond,
+    CustomErrors: []error{
         errors.New("insufficient funds"),
         errors.New("invalid payment method"),
     },
@@ -201,7 +207,7 @@ Tempest creates a controlled simulation environment where:
 1. **Time is deterministic** - advanced manually through discrete ticks
 2. **Events are ordered** - priority queue ensures consistent execution
 3. **Randomness is seeded** - same seed produces identical results  
-4. **Faults are injected** - realistic failure scenarios are simulated
+4. **Fault configuration/history exists** - automatic activity failure, timeout, latency, and custom-error application is follow-up work
 5. **Invariants are checked** - business rules are validated continuously
 
 This approach enables testing scenarios that would be nearly impossible to reproduce reliably in traditional testing environments.
