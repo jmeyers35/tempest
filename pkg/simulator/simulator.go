@@ -464,6 +464,10 @@ func (s *Simulator) Run(wf any, input ...any) error {
 		return workflowErr
 	}
 
+	if err := s.checkInvariants(wf); err != nil {
+		return fmt.Errorf("invariant check failed after workflow completion: %w", err)
+	}
+
 	return nil
 }
 

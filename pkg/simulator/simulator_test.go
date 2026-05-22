@@ -27,6 +27,18 @@ func loopingSleepWorkflow(ctx workflow.Context) error {
 	}
 }
 
+type finalInvariantWorkflow struct {
+	valid bool
+}
+
+func (wf *finalInvariantWorkflow) sleepThenViolateInvariant(ctx workflow.Context) error {
+	if err := workflow.Sleep(ctx, time.Hour); err != nil {
+		return err
+	}
+	wf.valid = false
+	return nil
+}
+
 func TestRunCompletesWorkflowThatSleepsUsingUpstreamTimeSkipping(t *testing.T) {
 	config := DefaultConfig()
 	config.Seed = 123
@@ -41,6 +53,33 @@ func TestRunCompletesWorkflowThatSleepsUsingUpstreamTimeSkipping(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, sim.testenv.IsWorkflowCompleted())
 	require.NotEmpty(t, sim.GetEventHistory())
+}
+
+func TestRunReturnsInvariantFailureAfterWorkflowCompletion(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+	config.TickIncrement = time.Minute
+	config.MaxTicks = 120
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+
+	wf := &finalInvariantWorkflow{valid: true}
+	sim.RegisterWorkflow(wf.sleepThenViolateInvariant)
+	sim.RegisterInvariant(wf.sleepThenViolateInvariant, Invariant{
+		Name: "final invariant failure",
+		Check: func() bool {
+			return wf.valid
+		},
+	})
+
+	err = sim.Run(wf.sleepThenViolateInvariant)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "invariant check failed after workflow completion")
+
+	var invariantErr *InvariantFailureError
+	require.ErrorAs(t, err, &invariantErr)
+	require.Equal(t, "final invariant failure", invariantErr.InvariantName)
 }
 
 func TestRunReturnsInvariantFailureFromScheduledTick(t *testing.T) {
