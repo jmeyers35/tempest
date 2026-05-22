@@ -78,6 +78,9 @@ type Simulator struct {
 	invariants    map[string][]Invariant
 	eventQueue    *EventQueue
 	currentTime   time.Time
+	startTime     time.Time
+	ticks         int
+	runErr        error
 	seed          uint64
 	wfStarted     chan struct{}
 	wfCompleted   chan struct{}
@@ -136,7 +139,8 @@ func NewWithConfig(config SimulatorConfig) (*Simulator, error) {
 		config:            config,
 		invariants:        make(map[string][]Invariant),
 		eventQueue:        NewEventQueue(),
-		currentTime:       time.Now(), // Start time for simulation
+		startTime:         time.Unix(0, 0).UTC(),
+		currentTime:       time.Unix(0, 0).UTC(),
 		seed:              config.Seed,
 		tickIncrement:     config.TickIncrement,
 		wfStarted:         make(chan struct{}),
@@ -150,8 +154,7 @@ func NewWithConfig(config SimulatorConfig) (*Simulator, error) {
 	// Initialize fault injector after sim is created to avoid circular reference
 	sim.faultInjector = NewFaultInjector(&simulatorRNG{rng: rng, counter: &sim.randomCallCount})
 	sim.testenv = sim.wfTestSuite.NewTestWorkflowEnvironment()
-	// We want fine grained control of time advancement
-	sim.testenv.SetAutoSkipTime(false)
+	sim.testenv.SetStartTime(sim.startTime)
 	// main test loop will timeout if it's blocked for 3s by default; that may happen as we're ticking time
 	// so we bump it. See: internal_workflow_testsuite.go:944 in temporal go-sdk
 	sim.testenv.SetTestTimeout(1 * time.Hour)
@@ -431,93 +434,72 @@ func (s *Simulator) scheduleEvent(event *Event) {
 	s.eventQueue.Push(event)
 }
 
-// Run is the main simulation loop using deterministic event processing
-// Enhanced to accept input parameters for workflows
+// Run executes the workflow and schedules deterministic simulator ticks through
+// Temporal's upstream test environment callbacks.
 func (s *Simulator) Run(wf any, input ...any) error {
-	// Validate workflow signature and inputs
 	if err := s.validateWorkflowInputs(wf, input); err != nil {
 		return fmt.Errorf("workflow validation failed: %w", err)
 	}
-	// Schedule initial workflow start event
-	s.scheduleEvent(&Event{
-		Time:     s.currentTime,
-		Type:     EventWorkflowStart,
-		Priority: 0,
-		Handler: func() error {
-			go func() {
-				s.testenv.ExecuteWorkflow(wf, input...)
-				close(s.wfCompleted)
-			}()
-			close(s.wfStarted)
-			return nil
-		},
-	})
 
-	// Schedule regular tick events
-	s.scheduleTickEvents()
+	s.ticks = 0
+	s.runErr = nil
+	s.eventQueue = NewEventQueue()
+	s.eventHistory = s.eventHistory[:0]
+	s.currentTime = s.startTime
+	s.wfStarted = make(chan struct{})
+	s.wfCompleted = make(chan struct{})
 
-	// Main event loop
-	ticks := 0
-	for ticks <= s.config.MaxTicks {
-		event := s.eventQueue.Pop()
-		if event == nil {
-			// No more events, wait for workflow completion or timeout
-			select {
-			case <-s.wfCompleted:
-				fmt.Printf("workflow completed in %d ticks\n", ticks)
-				return nil
-			default:
-				if s.testenv.IsWorkflowCompleted() {
-					fmt.Printf("workflow completed in %d ticks\n", ticks)
-					return nil
-				}
-				// Schedule next tick if workflow is still running
-				s.scheduleTickEvents()
-				continue
-			}
-		}
+	s.scheduleTickCallbacks(wf)
 
-		// Process the event
-		if err := s.processEvent(event, wf); err != nil {
-			return fmt.Errorf("error processing event: %w", err)
-		}
+	s.recordEvent(EventWorkflowStart, s.startTime, "Workflow execution started")
+	s.testenv.ExecuteWorkflow(wf, input...)
+	close(s.wfStarted)
+	close(s.wfCompleted)
 
-		if event.Type == EventTick {
-			ticks++
-		}
-
-		// Check if workflow completed
-		select {
-		case <-s.wfCompleted:
-			fmt.Printf("workflow completed in %d ticks\n", ticks)
-			return nil
-		default:
-		}
-
-		if s.testenv.IsWorkflowCompleted() {
-			fmt.Printf("workflow completed in %d ticks\n", ticks)
-			return nil
-		}
+	if s.runErr != nil {
+		return s.runErr
 	}
 
-	fmt.Printf("simulation stopped at max ticks: %d\n", s.config.MaxTicks)
+	if workflowErr := s.testenv.GetWorkflowError(); workflowErr != nil {
+		return workflowErr
+	}
+
 	return nil
 }
 
-// scheduleTickEvents schedules the next batch of tick events
-func (s *Simulator) scheduleTickEvents() {
-	for i := range 10 { // Schedule 10 ticks ahead
-		nextTickTime := s.currentTime.Add(time.Duration(i+1) * s.tickIncrement)
-		s.scheduleEvent(&Event{
-			Time:     nextTickTime,
-			Type:     EventTick,
-			Priority: 1,
-			Handler: func() error {
-				s.tick()
-				return nil
-			},
-		})
+func (s *Simulator) scheduleTickCallbacks(wf any) {
+	maxTicks := s.config.MaxTicks
+	if maxTicks <= 0 {
+		maxTicks = MAX_TICKS
 	}
+
+	for tick := 1; tick <= maxTicks; tick++ {
+		tick := tick
+		delay := time.Duration(tick) * s.tickIncrement
+		s.testenv.RegisterDelayedCallback(func() {
+			if s.runErr != nil {
+				return
+			}
+
+			s.ticks = tick
+			s.currentTime = s.startTime.Add(delay)
+			s.recordEvent(EventTick, s.currentTime, fmt.Sprintf("Tick %d processed at %v", tick, s.currentTime))
+			s.faultInjector.ProcessFaultInjection()
+
+			if err := s.checkInvariants(wf); err != nil {
+				s.runErr = fmt.Errorf("invariant check failed during tick: %w", err)
+			}
+		}, delay)
+	}
+}
+
+func (s *Simulator) recordEvent(eventType EventType, timestamp time.Time, details string) {
+	s.eventHistory = append(s.eventHistory, EventRecord{
+		Tick:      len(s.eventHistory),
+		Timestamp: timestamp,
+		Type:      eventType,
+		Details:   details,
+	})
 }
 
 // processEvent handles different types of events
@@ -573,7 +555,8 @@ func (s *Simulator) processEvent(event *Event, wf any) error {
 }
 
 func (s *Simulator) tick() {
-	s.testenv.AdvanceTime(s.tickIncrement)
+	// Upstream Temporal Go SDK owns test time progression. Ticks are scheduled
+	// through RegisterDelayedCallback in scheduleTickCallbacks.
 }
 
 // InvariantFailureError represents an invariant failure
