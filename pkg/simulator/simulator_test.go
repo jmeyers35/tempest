@@ -31,6 +31,7 @@ func TestRunCompletesWorkflowThatSleepsUsingUpstreamTimeSkipping(t *testing.T) {
 
 	err = sim.Run(sleepingWorkflow)
 	require.NoError(t, err)
+	require.True(t, sim.testenv.IsWorkflowCompleted())
 	require.NotEmpty(t, sim.GetEventHistory())
 }
 
