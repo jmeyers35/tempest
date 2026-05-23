@@ -630,9 +630,21 @@ func (s *Simulator) GetRandomCallCount() uint64 {
 	return s.randomCallCount
 }
 
-// GetEventHistory returns the history of events
+// WorkflowResult decodes the completed workflow result into valuePtr.
+func (s *Simulator) WorkflowResult(valuePtr any) error {
+	return s.testenv.GetWorkflowResult(valuePtr)
+}
+
+// WorkflowError returns the completed workflow error, if any.
+func (s *Simulator) WorkflowError() error {
+	return s.testenv.GetWorkflowError()
+}
+
+// GetEventHistory returns the history of events.
 func (s *Simulator) GetEventHistory() []EventRecord {
-	return s.eventHistory
+	events := make([]EventRecord, len(s.eventHistory))
+	copy(events, s.eventHistory)
+	return events
 }
 
 // GetFaultHistory returns the history of injected faults
