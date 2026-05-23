@@ -1,37 +1,28 @@
 # Basic Tempest Example
 
-This example demonstrates the fundamentals of using Tempest for deterministic simulation testing of Temporal workflows.
+This example demonstrates running a Tempest scenario through the normal Go test runner.
 
 ## What it shows
 
-- Simple workflow with state mutation
-- Basic invariant checking
-- Deterministic simulation with seeded randomness
-- Event tracking and reporting
+- A workflow under deterministic simulation
+- A multi-run scenario campaign
+- Per-run Go subtests
+- Behavioral property reporting
 
 ## Files
 
 - `workflow.go` - A simple workflow that modifies account balance
-- `main.go` - Tempest simulation setup and execution
+- `basic_test.go` - Tempest scenario setup and properties
 
 ## How to run
 
 ```bash
-go run examples/basic/main.go
+go test ./examples/basic
 ```
-
-## Expected output
-
-The simulation will run the workflow with deterministic timing and check that the balance invariant holds. Since the workflow decreases the balance below zero, the invariant will fail and the simulation will panic - this demonstrates that Tempest correctly catches business logic violations.
 
 ## Key concepts
 
-- **Deterministic execution**: Same seed produces identical results
-- **Invariant checking**: Business rules validated at each simulation step  
-- **Event tracking**: Complete history of simulation events for debugging
-- **Reproducibility**: Random calls are tracked for full reproducibility
-
-## Next steps
-
-- See `examples/payment-processing/` for a more complex workflow example
-- See `examples/fault-injection/` for advanced fault injection patterns
+- No separate `main.go` is required.
+- Scenarios run in CI with ordinary `go test` commands.
+- Seeds make failures reproducible.
+- Properties assert behavior rather than implementation call counts.
