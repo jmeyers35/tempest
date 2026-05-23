@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	sim "github.com/jmeyers35/tempest/pkg/simulator"
-	"go.temporal.io/sdk/temporal"
 )
 
 type ScenarioT interface {
@@ -224,7 +224,10 @@ func (s *Scenario) runResultFromSimulator(simulator *Simulator, runIndex int, ru
 }
 
 func workflowErrorIsHarnessFailure(err error) bool {
-	return temporal.IsPanicError(err)
+	if err == nil {
+		return false
+	}
+	return strings.Contains(err.Error(), "no activity is registered for taskqueue")
 }
 
 func workflowName(workflow any) string {

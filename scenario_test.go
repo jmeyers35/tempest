@@ -29,6 +29,10 @@ func workflowReturnsError(ctx workflow.Context) error {
 	return errors.New("workflow failed")
 }
 
+func panicWorkflow(ctx workflow.Context) error {
+	panic("boom")
+}
+
 func activityWorkflow(ctx workflow.Context, input string) (string, error) {
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
@@ -139,6 +143,17 @@ func TestScenarioRunPropertyCanAssertWorkflowError(t *testing.T) {
 		WithProperty(RunProperty("expected workflow error", func(run RunResult) error {
 			require.Error(t, run.WorkflowError)
 			require.Contains(t, run.WorkflowError.Error(), "workflow failed")
+			return nil
+		})).
+		Run()
+}
+
+func TestScenarioRunPropertyCanAssertWorkflowPanic(t *testing.T) {
+	NewScenario(t, panicWorkflow).
+		WithSeed(12345).
+		WithProperty(RunProperty("expected workflow panic", func(run RunResult) error {
+			require.Error(t, run.WorkflowError)
+			require.Contains(t, run.WorkflowError.Error(), "boom")
 			return nil
 		})).
 		Run()
