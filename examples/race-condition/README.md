@@ -1,33 +1,34 @@
-# Race Condition Demo
+# Race Condition Example
 
-This example demonstrates how Tempest can catch subtle race condition bugs that are difficult to find with traditional unit tests or integration tests.
+This example demonstrates Tempest's scenario API against an inventory workflow that is written to illustrate check-then-act ordering risks.
 
-## The Bug
+## What it shows
 
-The workflow implements an inventory management system where multiple concurrent orders can be processed. The bug is a classic "check-then-act" race condition:
+- Passing workflow arguments with `WithArgs`
+- Registering real activities with `WithActivity`
+- Resetting shared test state before each scenario run
+- A behavioral property that inventory counts never become negative
 
-1. Order workflow checks if items are available in inventory
-2. If available, it reserves the items
-3. **BUG**: Between the check and reservation, another concurrent workflow might have already reserved the same items
+## The bug being modeled
 
-This leads to **overselling** - more items being reserved than are actually available.
+The workflow checks inventory before reserving it. In a real concurrent system, another worker could reserve the same items between those steps. This example keeps the test inputs CI-friendly while preserving the scenario syntax used to assert inventory safety.
 
-## Why Traditional Tests Miss This
+## Files
 
-- **Unit tests**: Test individual activities in isolation, missing the concurrency aspect
-- **Integration tests**: Usually run single workflows sequentially, not exposing race conditions
-- **Temporal test server**: Executes activities synchronously by default, masking timing issues
+- `race_condition_test.go` - Tempest scenario setup and inventory property
+- `workflow.go` - Batch order workflow
+- `activities.go` - Shared inventory activity implementations
 
-## How Tempest Catches It
+No separate `main.go` is required; the example runs through the normal Go test runner.
 
-1. **Deterministic simulation**: Multiple workflows run concurrently in controlled time
-2. **Invariant checking**: After each tick, we verify that total reservations never exceed available inventory
-3. **Reproducible**: Same seed produces same results, making bugs debuggable
-
-## Running the Demo
+## How to run
 
 ```bash
-go run examples/race-condition/*.go
+go test ./examples/race-condition
 ```
 
-The demo will show the race condition being detected by invariant violations.
+## Key concepts
+
+- Scenarios run as normal Go tests and can be included in CI.
+- Shared state is reset for each run to keep seeds reproducible.
+- Properties assert behavior rather than implementation call counts.
