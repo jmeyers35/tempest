@@ -17,7 +17,6 @@ func TestPaymentProcessingScenario(t *testing.T) {
 		WithSeed(99).
 		WithRuns(25).
 		WithConfig(tempest.SimulatorConfig{
-			Seed:          99,
 			TickIncrement: time.Minute,
 			MaxTicks:      200,
 		}).

@@ -27,7 +27,7 @@ type OrderState struct {
 	ErrorMsg      string
 }
 
-// OrderWorkflow processes customer orders with a race condition bug
+// OrderWorkflow processes customer orders with a check-then-act inventory risk
 type OrderWorkflow struct {
 	State OrderState
 }
@@ -37,7 +37,7 @@ type OrderBatchProcessor struct {
 	OrderStates []OrderState
 }
 
-// ProcessOrder is the main workflow that contains the race condition
+// ProcessOrder checks inventory before reserving it
 func (w *OrderWorkflow) ProcessOrder(ctx workflow.Context, request OrderRequest) error {
 	// Initialize state
 	w.State = OrderState{
@@ -72,16 +72,15 @@ func (w *OrderWorkflow) ProcessOrder(ctx workflow.Context, request OrderRequest)
 		return fmt.Errorf("insufficient inventory for product %s", request.ProductID)
 	}
 
-	// RACE CONDITION BUG: Between the inventory check above and the reservation below,
-	// another workflow might have reserved the same items!
-	// The gap here is where the race condition occurs.
+	// Between the inventory check above and the reservation below,
+	// another workflow could reserve the same items in a real concurrent system.
 
 	// In a real system, there might be additional processing here:
 	// - Validate customer information
 	// - Check pricing
 	// - Apply discounts
 	// - etc.
-	// This processing time makes the race condition more likely to occur.
+	// This processing time illustrates why check-then-act ordering can be risky.
 
 	// Step 2: Reserve the items (this is where overselling can happen)
 	var reservationID string
@@ -131,7 +130,7 @@ func (w *OrderWorkflow) ProcessOrder(ctx workflow.Context, request OrderRequest)
 	return nil
 }
 
-// ProcessBatchOrders processes multiple orders concurrently to expose race conditions
+// ProcessBatchOrders processes multiple orders and asserts inventory safety
 // This is now an idiomatic Temporal workflow that accepts input parameters
 func (w *OrderBatchProcessor) ProcessBatchOrders(ctx workflow.Context, orders []OrderRequest) error {
 	logger := workflow.GetLogger(ctx)
@@ -154,8 +153,7 @@ func (w *OrderBatchProcessor) ProcessBatchOrders(ctx workflow.Context, orders []
 		}
 	}
 
-	// Process all orders - the race condition happens because we check inventory
-	// for all orders first, then try to reserve for all of them
+	// Process all orders by checking inventory first, then reserving items.
 
 	// Step 1: Check inventory for all orders (all will pass)
 	inventoryChecks := make([]bool, len(orders))
@@ -176,7 +174,7 @@ func (w *OrderBatchProcessor) ProcessBatchOrders(ctx workflow.Context, orders []
 	}
 
 	// Step 2: Reserve items for all orders that passed inventory check
-	// THIS IS THE BUG: All orders passed check, but total demand exceeds supply
+	// Reserve orders that passed the earlier inventory check.
 	for i, order := range orders {
 		if !inventoryChecks[i] {
 			continue // Skip orders that failed inventory check

@@ -1,6 +1,6 @@
-# Race Condition Example
+# Inventory Safety Example
 
-This example demonstrates Tempest's scenario API against an inventory workflow that is written to illustrate check-then-act ordering risks.
+This example demonstrates Tempest's scenario API against an inventory workflow that models check-then-act ordering risks.
 
 ## What it shows
 
@@ -9,9 +9,9 @@ This example demonstrates Tempest's scenario API against an inventory workflow t
 - Resetting shared test state before each scenario run
 - A behavioral property that inventory counts never become negative
 
-## The bug being modeled
+## Safety scenario
 
-The workflow checks inventory before reserving it. In a real concurrent system, another worker could reserve the same items between those steps. This example keeps the test inputs CI-friendly while preserving the scenario syntax used to assert inventory safety.
+The workflow checks inventory before reserving it. In a real concurrent system, another worker could reserve the same items between those steps. This example keeps the test inputs CI-friendly and asserts the safety property directly instead of relying on the scenario to expose a particular race failure.
 
 ## Files
 

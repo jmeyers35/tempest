@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +19,6 @@ func TestPaymentFaultInjectionScenario(t *testing.T) {
 		WithSeed(42).
 		WithRuns(25).
 		WithConfig(tempest.SimulatorConfig{
-			Seed:              42,
 			TickIncrement:     time.Minute,
 			MaxTicks:          200,
 			EnableEventJitter: true,
@@ -33,13 +34,17 @@ func TestPaymentFaultInjectionScenario(t *testing.T) {
 			sim.InjectActivityFault("ProcessCharge", errors.New("bank API temporarily unavailable"))
 			_ = sim.InjectNetworkDelay("database_connection", 2*time.Second)
 		}).
-		WithProperty(tempest.RunProperty("payment reaches a known status", func(run tempest.RunResult) error {
-			switch wf.State.PaymentStatus {
-			case "", "pending", "funds_reserved", "charged", "completed", "failed", "validation_failed", "reservation_failed", "reservation_released", "charge_failed", "settlement_failed":
-				return nil
-			default:
-				return errors.New("payment reached unknown status: " + wf.State.PaymentStatus)
+		WithProperty(tempest.RunProperty("manual charge fault is observed", func(run tempest.RunResult) error {
+			if run.WorkflowError == nil {
+				return fmt.Errorf("workflow completed without observing injected ProcessCharge fault")
 			}
+			if !strings.Contains(run.WorkflowError.Error(), "bank API temporarily unavailable") {
+				return fmt.Errorf("workflow error = %q, want injected bank API fault", run.WorkflowError.Error())
+			}
+			if wf.State.PaymentStatus != "charge_failed" {
+				return fmt.Errorf("payment status = %q, want charge_failed", wf.State.PaymentStatus)
+			}
+			return nil
 		})).
 		Run()
 }

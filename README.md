@@ -206,13 +206,16 @@ go mod tidy
 
 ```bash
 # Basic example
-go run examples/basic/*.go
+go test ./examples/basic
 
 # Payment processing saga
-go run examples/payment-processing/*.go
+go test ./examples/payment-processing
 
 # Fault injection demo
-go run examples/fault-injection/*.go
+go test ./examples/fault-injection
+
+# All examples
+go test ./examples/...
 ```
 
 ## How It Works
