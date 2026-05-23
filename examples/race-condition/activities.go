@@ -8,7 +8,7 @@ import (
 )
 
 // InventorySystem represents a shared inventory state
-// This is intentionally designed with a race condition
+// This is intentionally simple so the scenario can assert inventory safety
 type InventorySystem struct {
 	mu           sync.RWMutex
 	inventory    map[string]int // productID -> available quantity
@@ -29,7 +29,7 @@ var GlobalInventory = &InventorySystem{
 type OrderActivities struct{}
 
 // CheckInventory checks if the requested quantity is available
-// This activity has the race condition - it checks but doesn't reserve
+// This activity checks availability without reserving it
 func (a *OrderActivities) CheckInventory(ctx context.Context, productID string, quantity int) (bool, error) {
 	if productID == "" || quantity <= 0 {
 		return false, errors.New("invalid product ID or quantity")
@@ -41,18 +41,17 @@ func (a *OrderActivities) CheckInventory(ctx context.Context, productID string, 
 	available := GlobalInventory.inventory[productID]
 	reserved := GlobalInventory.reservations[productID]
 
-	// The bug: we check availability but don't atomically reserve
-	// Another workflow could reserve items between this check and ReserveItems
+	// Availability is checked separately from reservation to model check-then-act ordering.
 	canFulfill := (available - reserved) >= quantity
 
-	// Simulate some processing time that makes the race condition more likely
+	// Simulate processing time that can widen check-then-act gaps in real systems.
 	// In a real system, this could be network calls, database queries, etc.
 	// time.Sleep(10 * time.Millisecond) // Commented out for deterministic testing
 
 	return canFulfill, nil
 }
 
-// ReserveItems reserves the specified quantity (this is where the race happens)
+// ReserveItems reserves the specified quantity
 func (a *OrderActivities) ReserveItems(ctx context.Context, productID string, quantity int, orderID string) (string, error) {
 	if productID == "" || quantity <= 0 || orderID == "" {
 		return "", errors.New("invalid parameters")
@@ -63,9 +62,7 @@ func (a *OrderActivities) ReserveItems(ctx context.Context, productID string, qu
 
 	reserved := GlobalInventory.reservations[productID]
 
-	// BUG: We don't re-check availability here!
-	// We assume that because CheckInventory passed, we can still reserve
-	// But another workflow might have reserved items in the meantime
+	// This reservation trusts the earlier CheckInventory result.
 
 	GlobalInventory.reservations[productID] = reserved + quantity
 

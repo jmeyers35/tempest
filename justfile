@@ -12,24 +12,25 @@ test:
 tidy:
     go mod tidy
 
-# Run basic example
+# Run basic example through the Go test runner
 example-basic:
-    go run examples/basic/*.go
+    go test ./examples/basic
 
 # Run payment processing example
 example-payment:
-    go run examples/payment-processing/*.go
+    go test ./examples/payment-processing
 
 # Run fault injection example
 example-fault:
-    go run examples/fault-injection/*.go
+    go test ./examples/fault-injection
 
 # Run race condition example
 example-race:
-    go run examples/race-condition/*.go
+    go test ./examples/race-condition
 
 # Run all examples
-examples: example-basic example-payment example-fault example-race
+examples:
+    go test ./examples/...
 
 # Clean build artifacts
 clean:

@@ -1,96 +1,40 @@
 # Payment Processing Example
 
-This example demonstrates comprehensive testing of a complex, multi-step payment processing workflow using Tempest's deterministic simulation testing.
+This example demonstrates testing a multi-step payment workflow with Tempest's scenario API.
 
 ## What it shows
 
-- Multi-step workflow with compensation logic (Saga pattern)
-- Activity-level fault injection with realistic failure modes
-- Business-specific invariants and state validation
-- Complex error handling and retry policies
-- Activity call tracking and analysis
+- Multi-step workflow orchestration with compensation logic
+- Activity behavior registration for deterministic activity results
+- A typed result property for successful payment behavior
+- Payment state validation at the business level
 
-## Business Logic
+## Business logic
 
-The payment workflow implements a complete payment processing saga:
+The payment workflow implements a payment processing saga:
 
-1. **Customer Validation** - Verify customer and payment method
-2. **Fund Reservation** - Reserve funds (authorization)
-3. **Charge Processing** - Process the actual charge with retries
-4. **Notification** - Send customer and merchant notifications (best effort)
-5. **Settlement** - Update merchant account
-
-If any critical step fails, compensation logic releases reservations and handles rollback.
+1. Validate the customer
+2. Reserve funds
+3. Process the charge with retries
+4. Send best-effort notifications
+5. Update the merchant account
 
 ## Files
 
-- `workflow.go` - Complex payment processing workflow with saga pattern
-- `activities.go` - Payment-related activities (validation, charging, notifications)
-- `main.go` - Tempest simulation with activity-level fault injection
+- `payment_processing_test.go` - Tempest scenario setup and properties
+- `workflow.go` - Payment processing workflow
+- `activities.go` - Payment activity implementations and signatures
+
+No separate `main.go` is required; the example runs through the normal Go test runner.
 
 ## How to run
 
 ```bash
-go run examples/payment-processing/main.go
+go test ./examples/payment-processing
 ```
-
-## Expected behavior
-
-The simulation tests the payment workflow under various failure conditions:
-
-- Customer validation failures (5% rate)
-- Payment processor unavailability (15% rate) 
-- Network timeouts and delays
-- Notification service failures
-
-Business invariants ensure:
-- Valid payment status transitions
-- Proper compensation when charges fail
-- No double-charging scenarios
 
 ## Key concepts
 
-- **Activity-level fault injection**: Failures injected into specific activities
-- **Realistic failure modes**: Domain-specific errors (insufficient funds, API down)
-- **Business invariants**: Domain logic validation, not infrastructure testing
-- **Saga pattern testing**: Compensation logic under various failure scenarios
-- **Comprehensive reporting**: Activity call analysis and fault injection summaries
-
-## Fault injection patterns
-
-This example demonstrates several fault injection patterns:
-
-```go
-// Realistic failure rates
-sim.RegisterActivityWithBehavior(activities.ValidateCustomer, simulator.ActivityBehavior{
-    FailureRate: 0.05, // 5% validation failures
-    CustomErrors: []error{
-        errors.New("customer service unavailable"),
-        errors.New("invalid customer credentials"),
-    },
-})
-
-// Timeout simulation
-sim.RegisterActivityWithBehavior(activities.ProcessCharge, simulator.ActivityBehavior{
-    FailureRate: 0.08, // 8% charge failures
-    TimeoutRate: 0.05, // 5% timeout rate
-    MinLatency:  200 * time.Millisecond,
-    MaxLatency:  1 * time.Second,
-})
-```
-
-## Business invariants
-
-The example shows how to write business-focused invariants:
-
-```go
-sim.RegisterInvariant(workflow.ProcessPayment, simulator.Invariant{
-    Name: "payment status is valid",
-    Check: func() bool {
-        // Validate state transitions make business sense
-        return isValidPaymentStatus(workflow.State.PaymentStatus)
-    },
-})
-```
-
-This focuses testing on **business logic correctness** rather than infrastructure behavior.
+- Scenarios run in CI with ordinary `go test` commands.
+- Activity behavior keeps the example deterministic and focused on workflow behavior.
+- Properties assert business outcomes rather than implementation call counts.

@@ -22,6 +22,10 @@ func failingWorkflow(ctx workflow.Context) error {
 	return errors.New("workflow failed intentionally")
 }
 
+func resultWorkflow(ctx workflow.Context, input string) (string, error) {
+	return "result:" + input, nil
+}
+
 func loopingSleepWorkflow(ctx workflow.Context) error {
 	for {
 		if err := workflow.Sleep(ctx, time.Hour); err != nil {
@@ -208,6 +212,53 @@ func TestRunReturnsWorkflowError(t *testing.T) {
 	err = sim.Run(failingWorkflow)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "workflow failed intentionally")
+}
+
+func TestWorkflowResultDecodesCompletedWorkflowResult(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(resultWorkflow)
+
+	err = sim.Run(resultWorkflow, "payment-1")
+	require.NoError(t, err)
+
+	var result string
+	require.NoError(t, sim.WorkflowResult(&result))
+	require.Equal(t, "result:payment-1", result)
+}
+
+func TestWorkflowErrorReturnsCompletedWorkflowError(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(failingWorkflow)
+
+	err = sim.Run(failingWorkflow)
+	require.Error(t, err)
+	require.Error(t, sim.WorkflowError())
+	require.Contains(t, sim.WorkflowError().Error(), "workflow failed intentionally")
+}
+
+func TestGetEventHistoryReturnsCopy(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(sleepingWorkflow)
+
+	require.NoError(t, sim.Run(sleepingWorkflow))
+
+	events := sim.GetEventHistory()
+	require.NotEmpty(t, events)
+	events[0].Details = "mutated by test"
+
+	require.NotEqual(t, "mutated by test", sim.GetEventHistory()[0].Details)
 }
 
 func TestRegisterActivityWithBehaviorInjectsFailureAndRecordsCall(t *testing.T) {
