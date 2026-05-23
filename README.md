@@ -99,7 +99,7 @@ func main() {
 - **Event-driven simulation** with priority-based scheduling
 
 ### 💥 Fault Injection (current + roadmap)  
-- **Explicit activity behavior** - register activities with failure rates, timeout rates, static results, custom errors, and simulated latency metadata
+- **Explicit activity behavior** - register activities with failure rates, timeout rates, static results, custom errors, and virtual-time latency
 - **Manual activity faults** - inject targeted errors for activities registered with `RegisterActivityWithBehavior`
 - **Fault and activity history** - inspect injected faults and observed activity calls
 - **Network simulation** - richer delay, partition, and connectivity behavior is on the roadmap
@@ -107,7 +107,7 @@ func main() {
 ### 🔍 Business Logic Validation
 - **Invariant checking** - validate business rules at each simulation step
 - **Event and fault history tracking** - inspect simulator execution and injected fault records
-- **Activity call monitoring** - invocation/result/error/latency metadata is recorded for activities registered with behavior
+- **Activity call monitoring** - invocation/result/error/latency history is recorded for activities registered with behavior
 - **Complete audit trail** - full event history for debugging
 
 ### 🏗️ Temporal Integration
@@ -158,8 +158,9 @@ sim.RegisterActivityWithBehavior(ProcessPayment, simulator.ActivityBehavior{
     FailureRate: 0.1,  // Seeded chance to return an activity error
     TimeoutRate: 0.05, // Seeded chance to return a Temporal timeout error
 
-    // Latency is recorded in ActivityCall metadata. Tempest does not sleep here;
-    // activity replacements run outside workflow virtual time in the upstream SDK.
+    // Latency delays activity completion in Temporal test virtual time.
+    // Tempest does not use wall-clock sleep. Configure latency greater than
+    // the workflow's activity timeout to exercise the workflow-visible timeout path.
     MinLatency: 50 * time.Millisecond,
     MaxLatency: 200 * time.Millisecond,
 
@@ -171,6 +172,8 @@ sim.RegisterActivityWithBehavior(ProcessPayment, simulator.ActivityBehavior{
 
 sim.InjectActivityFault("ProcessPayment", errors.New("processor unavailable"))
 ```
+
+Positive latency currently requires a guaranteed modeled outcome such as `ReturnValue`, `ErrorOnly`, `FailureRate` set to `1`, or `TimeoutRate` set to `1`. `ShouldPanic` and real activity fallback with virtual latency are intentionally rejected so activity side effects are not executed immediately while completion is delayed.
 
 ### Business Invariants
 
@@ -219,7 +222,7 @@ Tempest creates a controlled simulation environment where:
 1. **Time is deterministic** — upstream Temporal test time triggers scheduled tick callbacks at configured intervals.
 2. **Events are ordered** - priority queue ensures consistent execution
 3. **Randomness is seeded** - same seed produces identical results  
-4. **Fault behavior is explicit** - activities registered with `RegisterActivityWithBehavior` can receive seeded failures, timeout errors, manual faults, static returns, and recorded simulated latency
+4. **Fault behavior is explicit** - activities registered with `RegisterActivityWithBehavior` can receive seeded failures, timeout errors, manual faults, static returns, and virtual-time latency
 5. **Invariants are checked** - business rules are validated continuously
 
 This approach enables testing scenarios that would be nearly impossible to reproduce reliably in traditional testing environments.

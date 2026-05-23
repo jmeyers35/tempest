@@ -113,7 +113,7 @@ func main() {
 			if call.Error != nil {
 				status = fmt.Sprintf("failed: %v", call.Error)
 			}
-			fmt.Printf("  %d. %s %s (simulated latency: %v)\n", i+1, call.Name, status, call.Latency)
+			fmt.Printf("  %d. %s %s (virtual latency: %v)\n", i+1, call.Name, status, call.Latency)
 		}
 	}
 
