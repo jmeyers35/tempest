@@ -22,8 +22,7 @@ func TestPaymentScenario(t *testing.T) {
         WithName("payment fault campaign").
         WithSeed(12345).
         WithRuns(100).
-        WithArgs(100).
-        WithActivity(ProcessPayment).
+        WithArgs(PaymentRequest{Amount: 100}).
         WithActivityBehavior(ProcessPayment, tempest.ActivityBehavior{
             Name:        "ProcessPayment",
             FailureRate: 0.05,
@@ -31,9 +30,16 @@ func TestPaymentScenario(t *testing.T) {
             MinLatency:  50 * time.Millisecond,
             MaxLatency:  200 * time.Millisecond,
         }).
-        WithInvariant("payment amount stays positive", func() bool {
-            return amount > 0
-        }).
+        WithProperty(tempest.ResultProperty[PaymentResult](
+            "invalid payments never complete",
+            func(run tempest.TypedRunResult[PaymentResult]) error {
+                input := run.Args[0].(PaymentRequest)
+                if input.Amount <= 0 && run.Result.Status == "completed" {
+                    return fmt.Errorf("invalid payment completed")
+                }
+                return nil
+            },
+        )).
         Run()
 }
 ```
@@ -44,12 +50,13 @@ No backward compatibility is required. Existing examples and documentation shoul
 
 - Make Tempest scenarios run under normal Go test runners and CI/CD infrastructure.
 - Treat a scenario as a multi-run deterministic campaign, not a single workflow execution.
-- Exercise injected faults, timeouts, latency, and invariants across many seeded runs.
+- Exercise injected faults, timeouts, latency, and properties across many seeded runs.
 - Use `testing.T.Run` subtests for each scenario attempt.
 - Fail fast by default.
 - Print enough reproduction data for any failed run.
 - Make the root module package the documented user-facing API.
 - Replace current executable examples with `*_test.go` examples.
+- Frame correctness checks as behavioral properties, not implementation-call assertions.
 
 ## Non-goals for the first version
 
@@ -59,6 +66,7 @@ No backward compatibility is required. Existing examples and documentation shoul
 - Table/suite helper API.
 - Parallel scenario runs.
 - Machine-readable JSON reports.
+- Full model-checking, differential-testing, or Porcupine-style operation-history APIs.
 
 These can be added later if the core scenario API proves useful.
 
@@ -86,14 +94,14 @@ func (s *Scenario) WithArgs(args ...any) *Scenario
 func (s *Scenario) WithConfig(config SimulatorConfig) *Scenario
 func (s *Scenario) WithActivity(activity any) *Scenario
 func (s *Scenario) WithActivityBehavior(activity any, behavior ActivityBehavior) *Scenario
-func (s *Scenario) WithInvariant(name string, check func() bool) *Scenario
+func (s *Scenario) WithProperty(property Property) *Scenario
 func (s *Scenario) WithRegister(register func(*Simulator)) *Scenario
 func (s *Scenario) Run()
 ```
 
 `WithRegister` is an escape hatch for simulator capabilities that do not yet have first-class builder methods.
 
-The root package should expose the scenario-facing types users need, including `ActivityBehavior`, `ActivityCall`, `FaultRecord`, `EventRecord`, `SimulatorConfig`, `DefaultConfig`, and any invariant error type that can appear in failure reports. These can be implemented directly in the root package or type-aliased from an internal package, but normal users should not need to import `pkg/simulator`.
+The root package should expose the scenario-facing types users need, including `ActivityBehavior`, `ActivityCall`, `FaultRecord`, `EventRecord`, `SimulatorConfig`, `DefaultConfig`, `Property`, `RunResult`, `TypedRunResult`, and any property error type that can appear in failure reports. These can be implemented directly in the root package or type-aliased from an internal package, but normal users should not need to import `pkg/simulator`.
 
 ### Run semantics
 
@@ -107,9 +115,152 @@ run-001_seed-14813675350809533578
 run-002_seed-18111436184295868671
 ```
 
-Each subtest creates a fresh simulator instance, registers the workflow, activities, behavior-backed activities, invariants, and custom registration hook, then executes the workflow with `WithArgs(...)`.
+Each subtest creates a fresh simulator instance, registers the workflow, activities, behavior-backed activities, properties, and custom registration hook, then executes the workflow with `WithArgs(...)`.
 
-If a run fails, Tempest fails that subtest and stops launching later runs. Passing runs stay quiet except for standard `go test -v` subtest output.
+If simulator setup, workflow execution infrastructure, result decoding, or a property check fails, Tempest fails that subtest and stops launching later runs. A workflow returning an application error is treated as an observable workflow outcome in `RunResult.WorkflowError`, not as an immediate harness failure. If no properties are configured, Tempest installs a default no-workflow-error property so basic scenarios still fail on unexpected workflow errors. Passing runs stay quiet except for standard `go test -v` subtest output.
+
+## Property System
+
+### Design principle
+
+Tempest properties should describe business behavior under faults. They should not primarily be mocks or activity-count assertions.
+
+The default assertion surfaces are:
+
+- workflow inputs
+- workflow outputs
+- workflow errors
+- test-owned domain fakes or reference models
+- eventually, operation histories
+
+Tempest still records diagnostic traces: activity calls, injected faults, latency, and simulator events. Those traces are useful for failure reports and advanced runtime properties, but they should not be the primary API shown for business correctness. This follows the direction of systems such as FoundationDB workloads, Jepsen histories, Porcupine models, Antithesis properties, and TigerBeetle checkers: assertions are strongest when they validate observable behavior or an abstract model, not incidental implementation steps.
+
+### Property interface
+
+The core property API should be small:
+
+```go
+type Property interface {
+    Name() string
+    Check(run RunResult) error
+}
+```
+
+Users normally create properties through helper constructors rather than implementing the interface directly.
+
+### Run properties
+
+A run property executes after each workflow execution. It receives the externally visible result of that scenario attempt:
+
+```go
+type RunResult struct {
+    ScenarioName  string
+    RunIndex      int
+    Seed          uint64
+    Args          []any
+
+    WorkflowName  string
+    WorkflowError error
+
+    Trace         Trace
+}
+
+func (r RunResult) WorkflowResult(valuePtr any) error
+```
+
+Constructor:
+
+```go
+func RunProperty(name string, check func(RunResult) error) Property
+```
+
+Example:
+
+```go
+tempest.NewScenario(t, PaymentWorkflow).
+    WithProperty(tempest.RunProperty("invalid payments never complete", func(run tempest.RunResult) error {
+        var result PaymentResult
+        if err := run.WorkflowResult(&result); err != nil {
+            return err
+        }
+
+        input := run.Args[0].(PaymentRequest)
+        if input.Amount <= 0 && result.Status == "completed" {
+            return fmt.Errorf("invalid payment completed")
+        }
+        return nil
+    })).
+    Run()
+```
+
+### Typed result properties
+
+Many workflow tests assert over the workflow return value. Because Go does not support generic methods, typed result properties should be generic package-level constructors passed to `WithProperty(...)`.
+
+Constructor:
+
+```go
+func ResultProperty[T any](name string, check func(TypedRunResult[T]) error) Property
+```
+
+Types:
+
+```go
+type TypedRunResult[T any] struct {
+    RunResult
+    Result T
+}
+```
+
+Example:
+
+```go
+tempest.NewScenario(t, PaymentWorkflow).
+    WithProperty(tempest.ResultProperty[PaymentResult]("invalid payments never complete",
+        func(run tempest.TypedRunResult[PaymentResult]) error {
+            input := run.Args[0].(PaymentRequest)
+            if input.Amount <= 0 && run.Result.Status == "completed" {
+                return fmt.Errorf("invalid payment completed")
+            }
+            return nil
+        })).
+    Run()
+```
+
+If the workflow returns an error, the result property should not silently pass. For v1, use fail-closed behavior: a non-nil `RunResult.WorkflowError` fails a typed result property before decoding the result. Workflows whose expected behavior is an error should use `RunProperty(...)`, where the check can assert on `run.WorkflowError` directly.
+
+### Trace as diagnostic escape hatch
+
+`Trace` should expose observed simulator data:
+
+```go
+type Trace struct {
+    ActivityCalls []ActivityCall
+    Faults        []FaultRecord
+    Events        []EventRecord
+}
+```
+
+Trace is included in `RunResult` for diagnostics and advanced checks. Documentation should avoid leading with trace-based business examples like “activity X called exactly once.” Those assertions can be useful for runtime behavior or debugging, but they often couple tests to implementation rather than behavior.
+
+### Future property types
+
+The v1 API should leave room for richer property styles:
+
+```go
+WithProperty(tempest.ModelProperty(...))
+WithProperty(tempest.DifferentialProperty(...))
+WithProperty(tempest.HistoryProperty(...))
+```
+
+Potential future directions:
+
+- reference-model properties inspired by FoundationDB workloads and Porcupine models
+- differential properties comparing workflow output to a simpler implementation
+- operation-history consistency checkers for signal/update/multi-workflow scenarios
+- campaign properties that evaluate all successful runs together
+
+These are intentionally deferred until the scenario API is stable.
 
 ## Scenario Runs and Seeds
 
@@ -158,11 +309,11 @@ scenario "payment fault campaign" failed
 run index: 37
 seed: 987654
 workflow: PaymentWorkflow
-args: [100]
-error: activity error: processor unavailable
+args: [{Amount:100}]
+error: property "invalid payments never complete" failed: invalid payment completed
 
-activity calls:
-  1. ProcessPayment args=[100] latency=122ms error="processor unavailable"
+workflow error: <nil>
+workflow result: {Status:completed}
 
 fault history:
   1. tick=3 type=ActivityFailure target=ProcessPayment details="processor unavailable"
@@ -179,10 +330,11 @@ The report should include:
 - derived seed
 - workflow name
 - workflow args
-- returned workflow/simulator/invariant error
-- activity call history
+- workflow result or workflow error when available
+- simulator/setup/property error
 - fault history
 - a bounded event history summary
+- activity calls only as a diagnostic section, not as the primary correctness signal
 
 The event summary should be bounded to avoid noisy CI output. A tail of recent events is sufficient for the first version.
 
@@ -194,11 +346,12 @@ Builder methods should validate what they can immediately and fail through `test
 - empty scenario names can fall back to a workflow-derived name
 - `WithRuns(0)` or negative runs fail immediately
 - nil activities fail immediately when possible
-- nil invariant checks fail immediately
+- nil properties fail immediately
+- property constructors reject empty names and nil check functions
 
-Registration and workflow validation errors that require simulator construction are reported inside the relevant subtest with the full failure report.
+Registration, workflow validation, workflow execution infrastructure, result decoding, and property errors that require simulator construction are reported inside the relevant subtest with the full failure report. Workflow application errors are reported as `RunResult.WorkflowError` and fail only through the default no-error property or user-provided properties.
 
-Errors should not pass silently. If `Run()` cannot build or execute a scenario run, the owning subtest must fail.
+Errors should not pass silently. If `Run()` cannot build, execute, or check a scenario run, the owning subtest must fail.
 
 ## Package and Example Layout
 
@@ -207,6 +360,7 @@ The documented public API will be the module root package:
 ```text
 .
 ├── scenario.go
+├── properties.go
 ├── simulator.go or internal/simulator/...
 ├── examples/
 │   ├── basic/basic_test.go
@@ -239,9 +393,12 @@ Core tests should cover:
 5. `WithArgs(...)` passes workflow arguments to the simulator.
 6. `WithActivity(...)` registers normal activities.
 7. `WithActivityBehavior(...)` registers behavior-backed activities.
-8. `WithInvariant(...)` registers invariant checks.
-9. failure reports include scenario name, run index, seed, args, activity calls, fault history, and recent events.
-10. invalid builder inputs fail through the test handle.
+8. `WithProperty(...)` executes run properties after workflow execution.
+9. `ResultProperty[T]` decodes typed workflow results and fails closed on workflow errors.
+10. workflow application errors are exposed to run properties rather than preemptively failing the harness.
+11. scenarios with no properties install a default no-workflow-error property.
+12. failure reports include scenario name, run index, seed, args, workflow result/error, property error, fault history, and recent events.
+13. invalid builder and property inputs fail through the test handle.
 
 Because `testing.T` is hard to inspect directly, tests can use a small fake `testing.TB` where possible. Behavior requiring real subtests should be verified with package-level tests that intentionally exercise successful scenarios; failure formatting can be tested through report-building helpers.
 
@@ -254,6 +411,7 @@ README quick start should be rewritten around `*_test.go` usage. It should empha
 - multi-run campaigns by default
 - deterministic seeds for reproduction
 - per-run subtest names
+- properties as behavioral assertions over workflow results, errors, domain fakes, and future reference models
 
 The examples README files should describe how to run each example with Go test commands and what failure demonstrates, if an example intentionally fails.
 
@@ -262,4 +420,5 @@ The examples README files should describe how to run each example with Go test c
 - Should Tempest eventually support `CollectFailures()` to run all attempts and summarize multiple failures?
 - Should targeted reproduction get first-class `WithRunSeed(...)` syntax?
 - Should reports support JSON for CI artifact ingestion?
-- Should scenario runs support parallel execution when workflows and invariants are isolated?
+- Should scenario runs support parallel execution when workflows and properties are isolated?
+- What is the right shape for first-class model, differential, and operation-history properties?
