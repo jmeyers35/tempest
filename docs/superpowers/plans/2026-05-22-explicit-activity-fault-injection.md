@@ -1,5 +1,7 @@
 # Explicit Activity Fault Injection Implementation Plan
 
+> **Current status:** The latency portions of this historical plan were superseded by `docs/superpowers/specs/2026-05-23-virtual-time-activity-latency-design.md` and `docs/superpowers/plans/2026-05-23-virtual-time-activity-latency.md`. `ActivityBehavior.MinLatency` and `ActivityBehavior.MaxLatency` now delay activity completion in Temporal test virtual time for supported modeled behavior.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use /skill:subagent-driven-development (recommended) or /skill:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make Tempest's explicit activity fault-injection API actually apply failures, timeouts, manual faults, static returns, simulated latency metadata, and activity call recording while staying compatible with upstream `go.temporal.io/sdk v1.44.0`.

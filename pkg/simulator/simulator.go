@@ -336,13 +336,15 @@ func (s *Simulator) setupDynamicActivityMock(activityName string, behavior Activ
 			Timestamp: s.testenv.Now().UTC(),
 			Latency:   s.simulatedActivityLatency(behavior),
 		}
-		defer func() {
-			s.recordActivityCall(call)
-		}()
+		if call.Latency == 0 {
+			defer func() {
+				s.recordActivityCall(call)
+			}()
+		}
 
 		returns := s.activityBehaviorReturns(activityName, behavior, activity, args, &call)
 		if call.Latency > 0 {
-			return s.delayedActivityCompletion(activityType, args, returns, call.Latency)
+			return s.delayedActivityCompletion(activityType, args, returns, &call)
 		}
 		return returns
 	})
@@ -385,7 +387,7 @@ func (s *Simulator) simulatedActivityLatency(behavior ActivityBehavior) time.Dur
 	return s.RandomDuration(behavior.MinLatency, behavior.MaxLatency)
 }
 
-func (s *Simulator) delayedActivityCompletion(activityType reflect.Type, args []reflect.Value, returns []reflect.Value, latency time.Duration) []reflect.Value {
+func (s *Simulator) delayedActivityCompletion(activityType reflect.Type, args []reflect.Value, returns []reflect.Value, call *ActivityCall) []reflect.Value {
 	ctx, ok := args[0].Interface().(context.Context)
 	if !ok {
 		panic(fmt.Sprintf("virtual activity latency requires context.Context as first argument, got %s", args[0].Type()))
@@ -395,27 +397,39 @@ func (s *Simulator) delayedActivityCompletion(activityType reflect.Type, args []
 	taskToken := activityInfo.TaskToken
 	result := activityResult(returns)
 	err := returnedError(returns)
+	recordOnce := &sync.Once{}
 
-	s.schedulePendingActivityTimeoutEmulation(activityInfo, taskToken, latency)
+	s.schedulePendingActivityTimeoutEmulation(activityInfo, taskToken, call, recordOnce)
 
 	s.testenv.RegisterDelayedCallback(func() {
+		recordOnce.Do(func() {
+			call.Result = result
+			call.Error = err
+			s.recordActivityCall(*call)
+		})
 		_ = s.testenv.CompleteActivity(taskToken, result, err)
-	}, latency)
+	}, call.Latency)
 
 	return pendingActivityReturns(activityType)
 }
 
 // schedulePendingActivityTimeoutEmulation mirrors Temporal server activity timeout handling for
 // mocked activities that return activity.ErrResultPending. The SDK test environment does not
-// naturally time out these pending async completions before a delayed CompleteActivity callback.
-func (s *Simulator) schedulePendingActivityTimeoutEmulation(activityInfo sdkactivity.Info, taskToken []byte, latency time.Duration) {
-	timeoutDelay, timeoutType, ok := pendingActivityTimeoutBeforeLatency(activityInfo, latency)
+// drive the workflow-visible timeout path for these pending async completions before a delayed
+// CompleteActivity callback, so Tempest emulates the first timeout that would fire before latency.
+func (s *Simulator) schedulePendingActivityTimeoutEmulation(activityInfo sdkactivity.Info, taskToken []byte, call *ActivityCall, recordOnce *sync.Once) {
+	timeoutDelay, timeoutType, ok := pendingActivityTimeoutBeforeLatency(activityInfo, call.Latency)
 	if !ok {
 		return
 	}
 
 	timeoutErr := temporal.NewTimeoutError(timeoutType, errors.New("simulated activity timeout"))
 	s.testenv.RegisterDelayedCallback(func() {
+		recordOnce.Do(func() {
+			call.Result = nil
+			call.Error = timeoutErr
+			s.recordActivityCall(*call)
+		})
 		_ = s.testenv.CompleteActivity(taskToken, nil, timeoutErr)
 	}, timeoutDelay)
 }

@@ -4,7 +4,7 @@
 
 **Goal:** Make `ActivityBehavior.MinLatency` and `ActivityBehavior.MaxLatency` delay activity completion in Temporal test-environment virtual time instead of only recording latency metadata.
 
-**Architecture:** Behavior activity replacements will keep computing a deterministic outcome with the existing decision order. When the chosen latency is positive, the replacement will return `activity.ErrResultPending`, schedule `TestWorkflowEnvironment.CompleteActivity` with `RegisterDelayedCallback`, and let Temporal virtual time control when the workflow observes activity completion. Positive latency will require modeled behavior in this increment so real activity side effects are not misleadingly executed before delayed completion.
+**Architecture:** Behavior activity replacements will keep computing a deterministic outcome with the existing decision order. When the chosen latency is positive, the replacement will return `activity.ErrResultPending`, schedule `TestWorkflowEnvironment.CompleteActivity` with `RegisterDelayedCallback`, and let Temporal virtual time control when the workflow observes activity completion. Positive latency will require a guaranteed modeled outcome in this increment so real activity side effects are not misleadingly executed before delayed completion.
 
 **Tech Stack:** Go, Temporal Go SDK `testsuite.TestWorkflowEnvironment`, `go.temporal.io/sdk/activity`, `activity.ErrResultPending`, `activity.GetInfo`, `RegisterDelayedCallback`, `CompleteActivity`, `testify/require`.
 
@@ -14,17 +14,17 @@
 
 - Modify: `pkg/simulator/simulator.go`
   - Validate latency bounds during behavior registration.
-  - Reject positive latency without modeled behavior.
+  - Reject positive latency without a guaranteed modeled outcome.
   - Add helpers for virtual-time async activity completion.
   - Return pending activity results when latency is positive.
 - Modify: `pkg/simulator/simulator_test.go`
-  - Add workflow fixtures for activity latency success and natural timeout.
-  - Add red tests for virtual latency advancing workflow time, natural timeout, unsupported real fallback latency, and invalid latency ranges.
+  - Add workflow fixtures for activity latency success and the workflow-visible timeout path.
+  - Add red tests for virtual latency advancing workflow time, timeout emulation for pending mocked activities, unsupported real fallback latency, and invalid latency ranges.
 - Modify: `README.md`
-  - Replace metadata-only latency caveat with virtual-time latency semantics.
-  - Explain no wall-clock sleep, natural timeout behavior, and modeled-behavior requirement.
+  - Replace the old recorded-metadata latency caveat with virtual-time latency semantics.
+  - Explain no wall-clock sleep, workflow-visible timeout behavior via Tempest timeout emulation for pending mocked activities, and guaranteed-outcome requirement.
 - Modify: `examples/fault-injection/README.md`
-  - Replace metadata-only caveat with virtual-time latency behavior.
+  - Replace the old recorded-metadata caveat with virtual-time latency behavior.
 - Modify: `examples/fault-injection/main.go`
   - Rename output text from “simulated latency” to “virtual latency”.
 
@@ -106,12 +106,12 @@ func TestRegisterActivityWithBehaviorLatencyAdvancesVirtualTime(t *testing.T) {
 }
 ```
 
-- [ ] **Step 3: Add natural timeout test**
+- [ ] **Step 3: Add workflow-visible timeout test**
 
-Add this test after the virtual latency success test:
+Add this timeout-emulation test after the virtual latency success test:
 
 ```go
-func TestRegisterActivityWithBehaviorLatencyLongerThanActivityTimeoutFailsNaturally(t *testing.T) {
+func TestRegisterActivityWithBehaviorLatencyLongerThanActivityTimeoutFailsWithTimeoutEmulation(t *testing.T) {
 	config := DefaultConfig()
 	config.Seed = 123
 	config.MaxTicks = 20
@@ -141,7 +141,7 @@ func TestRegisterActivityWithBehaviorLatencyLongerThanActivityTimeoutFailsNatura
 
 - [ ] **Step 4: Add positive latency real fallback rejection test**
 
-Add this test after the natural timeout test:
+Add this test after the workflow-visible timeout test:
 
 ```go
 func TestRegisterActivityWithBehaviorRejectsLatencyWithoutModeledOutcome(t *testing.T) {
@@ -312,7 +312,11 @@ func validateActivityBehaviorLatency(behavior ActivityBehavior) error {
 		return fmt.Errorf("minimum activity latency (%v) cannot be greater than maximum activity latency (%v)", behavior.MinLatency, behavior.MaxLatency)
 	}
 
-	if behaviorHasPositiveLatency(behavior) && !behaviorHasModeledOutcome(behavior) {
+	if behaviorHasPositiveLatency(behavior) && behavior.ShouldPanic {
+		return fmt.Errorf("virtual activity latency for %s does not support ShouldPanic", behavior.Name)
+	}
+
+	if behaviorHasPositiveLatency(behavior) && !behaviorHasGuaranteedModeledOutcome(behavior) {
 		return fmt.Errorf("virtual activity latency for %s requires modeled behavior; real activity fallback with latency is unsupported", behavior.Name)
 	}
 
@@ -323,13 +327,11 @@ func behaviorHasPositiveLatency(behavior ActivityBehavior) bool {
 	return behavior.MinLatency > 0 || behavior.MaxLatency > 0
 }
 
-func behaviorHasModeledOutcome(behavior ActivityBehavior) bool {
+func behaviorHasGuaranteedModeledOutcome(behavior ActivityBehavior) bool {
 	return behavior.ReturnValue != nil ||
 		behavior.ErrorOnly ||
-		behavior.FailureRate > 0 ||
-		behavior.TimeoutRate > 0 ||
-		len(behavior.CustomErrors) > 0 ||
-		behavior.ShouldPanic
+		behavior.FailureRate >= 1 ||
+		behavior.TimeoutRate >= 1
 }
 ```
 
@@ -474,17 +476,18 @@ with:
 ```markdown
     // Latency delays activity completion in Temporal test virtual time.
     // Tempest does not use wall-clock sleep. Configure latency greater than
-    // the workflow's activity timeout to exercise Temporal's natural timeout path.
+    // the workflow's activity timeout to exercise the workflow-visible timeout
+    // path through Tempest timeout emulation for pending mocked activities.
     MinLatency: 50 * time.Millisecond,
     MaxLatency: 200 * time.Millisecond,
 ```
 
-- [ ] **Step 2: Add README modeled behavior note**
+- [ ] **Step 2: Add README guaranteed outcome note**
 
 After the Activity Behavior Configuration code block, add this paragraph:
 
 ```markdown
-Positive latency currently requires modeled behavior such as `ReturnValue`, `ErrorOnly`, `FailureRate`, `TimeoutRate`, `CustomErrors`, or `ShouldPanic`. Real activity fallback with virtual latency is intentionally rejected so activity side effects are not executed immediately while completion is delayed.
+Positive latency currently requires a guaranteed modeled outcome: `ReturnValue`, `ErrorOnly`, `FailureRate >= 1`, or `TimeoutRate >= 1`. `CustomErrors` alone and probabilistic failure or timeout rates less than `1` are not sufficient unless paired with `ReturnValue` or `ErrorOnly`. `ShouldPanic` with positive latency is rejected because panic is not an asynchronous activity completion result. Real activity fallback with virtual latency is intentionally rejected so activity side effects are not executed immediately while completion is delayed.
 ```
 
 - [ ] **Step 3: Update README How It Works fault bullet**
@@ -512,7 +515,7 @@ Simulated latency is recorded in `ActivityCall.Latency`; Tempest does not sleep 
 with:
 
 ```markdown
-Simulated latency delays activity completion in Temporal test virtual time and is also recorded in `ActivityCall.Latency`. Tempest does not use wall-clock sleep. Positive latency currently requires modeled behavior such as a static return, configured failure, forced timeout, custom error, or panic.
+Simulated latency delays activity completion in Temporal test virtual time and is also recorded in `ActivityCall.Latency`. Tempest does not use wall-clock sleep. Positive latency currently requires a guaranteed modeled outcome: a static return, error-only behavior, guaranteed failure, or guaranteed forced timeout. Custom errors only customize guaranteed failures; they do not satisfy the requirement by themselves. Panics with positive latency are rejected.
 ```
 
 - [ ] **Step 5: Update fault-injection example output text**
@@ -630,4 +633,4 @@ Report:
 - The spec and plan file paths.
 - The implementation commits.
 - The verification commands and results.
-- Known limitation: positive virtual latency requires modeled behavior; real activity fallback with latency is intentionally rejected.
+- Known limitation: positive virtual latency requires a guaranteed modeled outcome; real activity fallback with latency is intentionally rejected.

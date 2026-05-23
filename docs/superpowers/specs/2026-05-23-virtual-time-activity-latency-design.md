@@ -2,7 +2,7 @@
 
 ## Summary
 
-Tempest should make `ActivityBehavior.MinLatency` and `ActivityBehavior.MaxLatency` delay activity completion in Temporal test-environment virtual time. The current implementation records a chosen latency in `ActivityCall.Latency`, but the workflow observes activity completion immediately. This feature changes latency from metadata-only to workflow-visible behavior for activities registered with `RegisterActivityWithBehavior`.
+Tempest should make `ActivityBehavior.MinLatency` and `ActivityBehavior.MaxLatency` delay activity completion in Temporal test-environment virtual time. The prior implementation recorded a chosen latency in `ActivityCall.Latency`, but the workflow observed activity completion immediately. This feature changes latency from recorded metadata to workflow-visible behavior for activities registered with `RegisterActivityWithBehavior`.
 
 The implementation should remain compatible with upstream `go.temporal.io/sdk v1.44.0` and use only public test-environment APIs:
 
@@ -31,11 +31,11 @@ This means latency is inspectable after the run but does not affect workflow exe
 1. Make configured activity latency visible to workflow execution in Temporal virtual time.
 2. Avoid wall-clock sleeps.
 3. Preserve upstream Temporal SDK compatibility.
-4. Let activity latency interact naturally with workflow activity timeouts.
+4. Let activity latency produce workflow-visible timeout behavior when it exceeds workflow activity timeouts.
 5. Keep the user-facing API simple: `MinLatency` and `MaxLatency` mean virtual completion delay by default.
 6. Keep `ActivityCall.Latency` as the chosen deterministic latency value.
-7. Add tests that prove latency delays virtual workflow time and can trigger natural Temporal activity timeouts.
-8. Update docs to remove the metadata-only latency caveat.
+7. Add tests that prove latency delays virtual workflow time and can trigger the workflow-visible timeout path through Tempest timeout emulation for pending mocked activities.
+8. Update docs to remove the old recorded-metadata latency caveat.
 
 ## Non-Goals
 
@@ -44,7 +44,7 @@ This means latency is inspectable after the run but does not affect workflow exe
 - Supporting virtual latency for real activity fallback in this increment.
 - Simulating worker execution duration or side effects inside real activity code.
 - Changing tick scheduling or invariant semantics beyond the workflow-visible effects of delayed activity completion.
-- Preserving metadata-only latency semantics. The user explicitly does not require backward compatibility for that behavior.
+- Preserving the old recorded-metadata latency semantics. The user explicitly does not require backward compatibility for that behavior.
 
 ## Proposed Behavior
 
@@ -75,16 +75,16 @@ If the chosen latency is zero, the replacement returns the computed outcome imme
 
 If the chosen latency is greater than zero, the replacement schedules completion of the computed outcome and returns pending values plus `activity.ErrResultPending`.
 
-### Strict modeled-behavior requirement for latency
+### Strict guaranteed-outcome requirement for latency
 
-In this increment, virtual latency should require modeled behavior. A behavior with positive latency must configure at least one modeled outcome:
+In this increment, virtual latency should require a guaranteed modeled outcome. A behavior with positive latency must configure at least one guaranteed outcome:
 
 - `ReturnValue`
 - `ErrorOnly`
-- `FailureRate > 0`
-- `TimeoutRate > 0`
-- `len(CustomErrors) > 0`
-- `ShouldPanic`
+- `FailureRate >= 1`
+- `TimeoutRate >= 1`
+
+`CustomErrors` alone does not satisfy this requirement. Probabilistic `FailureRate` or `TimeoutRate` values less than `1` do not satisfy it unless paired with a static success path such as `ReturnValue` or `ErrorOnly`. `ShouldPanic` with positive latency is rejected because panic is not an asynchronous activity completion result.
 
 Manual faults are runtime state rather than behavior registration state, so they should not be the only way to satisfy registration-time validation.
 
@@ -96,9 +96,9 @@ virtual activity latency for <name> requires modeled behavior; real activity fal
 
 This avoids misleading semantics where real activity side effects happen immediately while completion is delayed. Real activity fallback can continue to work when no latency is configured.
 
-### Natural timeout behavior
+### Workflow-visible timeout behavior
 
-When virtual latency exceeds a workflow's activity timeout, Temporal's test environment should naturally time out the activity before Tempest's delayed completion callback fires.
+When virtual latency exceeds a workflow's activity timeout, Tempest should emulate timeout behavior for the pending mocked activity before Tempest's delayed completion callback fires.
 
 For example:
 
@@ -115,17 +115,17 @@ sim.RegisterActivityWithBehavior(ProcessCharge, simulator.ActivityBehavior{
 })
 ```
 
-The workflow should observe a Temporal activity timeout around virtual time `+1m`, not a success at `+5m`.
+The workflow should observe a workflow-visible Temporal activity timeout around virtual time `+1m` through Tempest timeout emulation for pending mocked activities, not a success at `+5m`.
 
 The delayed callback may later attempt to complete an already-timed-out activity. That completion error should not fail the simulation; it can be ignored or recorded as debug information later. The workflow-visible timeout is the important result.
 
 ### Forced timeout behavior
 
-`TimeoutRate` remains useful and should continue to mean a forced timeout-like activity result independent of workflow timeout settings. It is distinct from natural timeout caused by latency exceeding activity timeout.
+`TimeoutRate` remains useful and should continue to mean a forced timeout-like activity result independent of workflow timeout settings. It is distinct from the workflow-visible timeout path caused by latency exceeding activity timeout and Tempest timeout emulation for pending mocked activities.
 
 Docs should explain:
 
-- use latency greater than activity timeout to exercise Temporal's natural timeout path,
+- use latency greater than activity timeout to exercise the workflow-visible timeout path through Tempest timeout emulation for pending mocked activities,
 - use `TimeoutRate` to force timeout errors without relying on activity options.
 
 ## Implementation Sketch
@@ -191,17 +191,15 @@ replacement := reflect.MakeFunc(activityType, func(args []reflect.Value) []refle
 Add a registration-time validation helper:
 
 ```go
-func behaviorHasModeledOutcome(behavior ActivityBehavior) bool {
+func behaviorHasGuaranteedModeledOutcome(behavior ActivityBehavior) bool {
     return behavior.ReturnValue != nil ||
         behavior.ErrorOnly ||
-        behavior.FailureRate > 0 ||
-        behavior.TimeoutRate > 0 ||
-        len(behavior.CustomErrors) > 0 ||
-        behavior.ShouldPanic
+        behavior.FailureRate >= 1 ||
+        behavior.TimeoutRate >= 1
 }
 ```
 
-If `simulatedActivityLatency` could choose a positive latency, require a modeled outcome:
+If `simulatedActivityLatency` could choose a positive latency, reject panic behavior and require a guaranteed modeled outcome:
 
 ```go
 func behaviorCanDelay(behavior ActivityBehavior) bool {
@@ -209,7 +207,9 @@ func behaviorCanDelay(behavior ActivityBehavior) bool {
 }
 ```
 
-If `behaviorCanDelay(behavior) && !behaviorHasModeledOutcome(behavior)`, return the clear error from `RegisterActivityWithBehavior`.
+If `behaviorCanDelay(behavior) && behavior.ShouldPanic`, return a clear unsupported panic error from `RegisterActivityWithBehavior`.
+
+If `behaviorCanDelay(behavior) && !behaviorHasGuaranteedModeledOutcome(behavior)`, return the clear error from `RegisterActivityWithBehavior`.
 
 Also validate latency bounds consistently:
 
@@ -247,7 +247,7 @@ Use an activity timeout of 10 minutes and latency of 5 minutes. Assert workflow 
 
 This can be combined with the first test if the workflow exposes the result.
 
-### 3. Latency longer than timeout fails naturally
+### 3. Latency longer than timeout fails with workflow-visible timeout
 
 Create a workflow variant with `StartToCloseTimeout: time.Minute` and no retry policy or `MaximumAttempts: 1`. Register behavior with static success and 5-minute latency. Assert:
 
@@ -255,7 +255,7 @@ Create a workflow variant with `StartToCloseTimeout: time.Minute` and no retry p
 - the error is or contains a Temporal timeout error,
 - the recorded call latency is 5 minutes.
 
-### 4. Positive latency without modeled behavior is rejected
+### 4. Positive latency without a guaranteed modeled outcome is rejected
 
 Register behavior with only `Name`, `MinLatency`, and `MaxLatency`, and a real activity fallback. Assert `RegisterActivityWithBehavior` returns the clear unsupported-real-fallback error.
 
@@ -281,10 +281,10 @@ go test ./...
 
 Update README's Activity Behavior Configuration section:
 
-- Replace the metadata-only latency caveat with virtual-time latency semantics.
+- Replace the old recorded-metadata latency caveat with virtual-time latency semantics.
 - Explain that Tempest uses Temporal test-environment virtual time, not wall-clock sleep.
-- Explain that latency can be used to exercise natural Temporal activity timeout behavior.
-- Explain that virtual latency currently requires modeled behavior and does not support real activity fallback.
+- Explain that latency can be used to exercise workflow-visible activity timeout behavior through Tempest timeout emulation for pending mocked activities.
+- Explain that virtual latency currently requires a guaranteed modeled outcome and does not support real activity fallback.
 
 Update `examples/fault-injection/README.md` similarly.
 
@@ -315,11 +315,11 @@ If latency exceeds the activity timeout, the delayed callback may later try to c
 
 ### Risk: Real activity fallback semantics are misleading
 
-Real activity code would execute immediately while completion is delayed. Mitigation: reject positive latency without modeled behavior in this increment.
+Real activity code would execute immediately while completion is delayed. Mitigation: reject positive latency without a guaranteed modeled outcome in this increment.
 
-### Risk: `TimeoutRate` and natural timeout semantics confuse users
+### Risk: `TimeoutRate` and workflow-visible timeout semantics confuse users
 
-Mitigation: docs should distinguish forced timeout injection from natural timeout caused by latency exceeding activity timeout.
+Mitigation: docs should distinguish forced timeout injection from the workflow-visible timeout path caused by latency exceeding activity timeout and Tempest timeout emulation for pending mocked activities.
 
 ### Risk: Workflow virtual time does not advance as expected
 
