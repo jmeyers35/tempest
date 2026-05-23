@@ -44,8 +44,42 @@ func behaviorActivityWorkflow(ctx workflow.Context, input string) (string, error
 	return result, nil
 }
 
+func latencyActivityWorkflow(ctx workflow.Context, input string) (string, error) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 10 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts: 1,
+		},
+	})
+
+	var result string
+	if err := workflow.ExecuteActivity(ctx, "BehaviorActivity", input).Get(ctx, &result); err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
+func shortTimeoutActivityWorkflow(ctx workflow.Context, input string) (string, error) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts: 1,
+		},
+	})
+
+	var result string
+	if err := workflow.ExecuteActivity(ctx, "BehaviorActivity", input).Get(ctx, &result); err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
 func behaviorActivity(ctx context.Context, input string) (string, error) {
 	return "real:" + input, nil
+}
+
+func workflowContextActivity(ctx workflow.Context, input string) (string, error) {
+	return input, nil
 }
 
 type finalInvariantWorkflow struct {
@@ -259,6 +293,260 @@ func TestRegisterActivityWithBehaviorReturnsStaticValueAndRecordsLatency(t *test
 	require.NoError(t, calls[0].Error)
 	require.GreaterOrEqual(t, calls[0].Latency, 10*time.Millisecond)
 	require.LessOrEqual(t, calls[0].Latency, 20*time.Millisecond)
+}
+
+func TestRegisterActivityWithBehaviorLatencyAdvancesVirtualTime(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+	config.MaxTicks = 20
+	config.TickIncrement = time.Minute
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(latencyActivityWorkflow)
+
+	err = sim.RegisterActivityWithBehavior(behaviorActivity, ActivityBehavior{
+		Name:        "BehaviorActivity",
+		ReturnValue: "approved",
+		MinLatency:  5 * time.Minute,
+		MaxLatency:  5 * time.Minute,
+	})
+	require.NoError(t, err)
+
+	err = sim.Run(latencyActivityWorkflow, "payment-1")
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, sim.testenv.Now().UTC(), sim.startTime.Add(5*time.Minute))
+
+	calls := sim.GetActivityCalls()
+	require.Len(t, calls, 1)
+	require.Equal(t, 5*time.Minute, calls[0].Latency)
+	require.Equal(t, "approved", calls[0].Result)
+	require.NoError(t, calls[0].Error)
+}
+
+func TestRegisterActivityWithBehaviorLatencyLongerThanActivityTimeoutFailsWithTimeoutEmulation(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+	config.MaxTicks = 20
+	config.TickIncrement = time.Minute
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+	sim.RegisterWorkflow(shortTimeoutActivityWorkflow)
+
+	err = sim.RegisterActivityWithBehavior(behaviorActivity, ActivityBehavior{
+		Name:        "BehaviorActivity",
+		ReturnValue: "approved",
+		MinLatency:  5 * time.Minute,
+		MaxLatency:  5 * time.Minute,
+	})
+	require.NoError(t, err)
+
+	err = sim.Run(shortTimeoutActivityWorkflow, "payment-1")
+	require.Error(t, err)
+
+	var activityErr *temporal.ActivityError
+	require.ErrorAs(t, err, &activityErr)
+	cause := errors.Unwrap(activityErr)
+	require.NotNil(t, cause)
+	require.True(t, temporal.IsTimeoutError(cause), "activity error cause = %T: %v", cause, cause)
+
+	calls := sim.GetActivityCalls()
+	require.Len(t, calls, 1)
+	require.Equal(t, 5*time.Minute, calls[0].Latency)
+}
+
+func TestRegisterActivityWithBehaviorRejectsPositiveLatencyWithoutContextContext(t *testing.T) {
+	config := DefaultConfig()
+	config.Seed = 123
+
+	sim, err := NewWithConfig(config)
+	require.NoError(t, err)
+
+	err = sim.RegisterActivityWithBehavior(workflowContextActivity, ActivityBehavior{
+		Name:        "BehaviorActivity",
+		ReturnValue: "approved",
+		MinLatency:  time.Minute,
+		MaxLatency:  time.Minute,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "virtual activity latency requires context.Context as first argument")
+}
+
+func TestRegisterActivityWithBehaviorRejectsLatencyWithoutModeledOutcome(t *testing.T) {
+	tests := []struct {
+		name     string
+		behavior ActivityBehavior
+	}{
+		{
+			name: "no modeled outcome",
+			behavior: ActivityBehavior{
+				Name:       "BehaviorActivity",
+				MinLatency: time.Minute,
+				MaxLatency: time.Minute,
+			},
+		},
+		{
+			name: "custom errors without failure rate",
+			behavior: ActivityBehavior{
+				Name:         "BehaviorActivity",
+				MinLatency:   time.Minute,
+				MaxLatency:   time.Minute,
+				CustomErrors: []error{errors.New("processor unavailable")},
+			},
+		},
+		{
+			name: "probabilistic failure without static success fallback",
+			behavior: ActivityBehavior{
+				Name:         "BehaviorActivity",
+				MinLatency:   time.Minute,
+				MaxLatency:   time.Minute,
+				FailureRate:  0.5,
+				CustomErrors: []error{errors.New("processor unavailable")},
+			},
+		},
+		{
+			name: "probabilistic timeout without static success fallback",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				MinLatency:  time.Minute,
+				MaxLatency:  time.Minute,
+				TimeoutRate: 0.5,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := DefaultConfig()
+			config.Seed = 123
+
+			sim, err := NewWithConfig(config)
+			require.NoError(t, err)
+
+			err = sim.RegisterActivityWithBehavior(behaviorActivity, tt.behavior)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "virtual activity latency for BehaviorActivity requires modeled behavior")
+		})
+	}
+}
+
+func TestRegisterActivityWithBehaviorAllowsLatencyWithGuaranteedModeledOutcome(t *testing.T) {
+	tests := []struct {
+		name     string
+		behavior ActivityBehavior
+	}{
+		{
+			name: "return value",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				ReturnValue: "approved",
+				MinLatency:  time.Minute,
+				MaxLatency:  time.Minute,
+			},
+		},
+		{
+			name: "error only",
+			behavior: ActivityBehavior{
+				Name:       "BehaviorActivity",
+				ErrorOnly:  true,
+				MinLatency: time.Minute,
+				MaxLatency: time.Minute,
+			},
+		},
+		{
+			name: "guaranteed failure",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				FailureRate: 1,
+				MinLatency:  time.Minute,
+				MaxLatency:  time.Minute,
+			},
+		},
+		{
+			name: "guaranteed timeout",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				TimeoutRate: 1,
+				MinLatency:  time.Minute,
+				MaxLatency:  time.Minute,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := DefaultConfig()
+			config.Seed = 123
+
+			sim, err := NewWithConfig(config)
+			require.NoError(t, err)
+
+			err = sim.RegisterActivityWithBehavior(behaviorActivity, tt.behavior)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestRegisterActivityWithBehaviorRejectsInvalidLatencyRanges(t *testing.T) {
+	tests := []struct {
+		name     string
+		behavior ActivityBehavior
+		wantErr  string
+	}{
+		{
+			name: "negative min latency",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				ReturnValue: "approved",
+				MinLatency:  -time.Second,
+			},
+			wantErr: "activity latency must be non-negative",
+		},
+		{
+			name: "negative max latency",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				ReturnValue: "approved",
+				MaxLatency:  -time.Second,
+			},
+			wantErr: "activity latency must be non-negative",
+		},
+		{
+			name: "min greater than max",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				ReturnValue: "approved",
+				MinLatency:  2 * time.Minute,
+				MaxLatency:  time.Minute,
+			},
+			wantErr: "minimum activity latency",
+		},
+		{
+			name: "min greater than zero max",
+			behavior: ActivityBehavior{
+				Name:        "BehaviorActivity",
+				ReturnValue: "approved",
+				MinLatency:  time.Minute,
+				MaxLatency:  0,
+			},
+			wantErr: "minimum activity latency",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := DefaultConfig()
+			config.Seed = 123
+
+			sim, err := NewWithConfig(config)
+			require.NoError(t, err)
+
+			err = sim.RegisterActivityWithBehavior(behaviorActivity, tt.behavior)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
 }
 
 func TestRegisterActivityBehaviorWithoutImplementationDoesNotBlockRun(t *testing.T) {

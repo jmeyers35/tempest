@@ -1,6 +1,7 @@
 package simulator
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -223,7 +224,15 @@ func (s *Simulator) RegisterActivityWithBehavior(activity any, behavior Activity
 		return fmt.Errorf("invalid activity signature for %s: %w", behavior.Name, err)
 	}
 
+	if err := validateActivityBehaviorLatency(behavior); err != nil {
+		return err
+	}
+
 	activityType := reflect.TypeOf(activity)
+	if behaviorHasPositiveLatency(behavior) && !activityFirstParameterIsContextContext(activityType) {
+		return fmt.Errorf("virtual activity latency requires context.Context as first argument for %s, got %s", behavior.Name, activityType.In(0))
+	}
+
 	if err := s.validateActivityReturns(behavior.Name, activityType); err != nil {
 		return err
 	}
@@ -263,7 +272,40 @@ func (s *Simulator) validateActivitySignature(activity any) error {
 	return nil
 }
 
-// isContextType checks if a type is a context type
+func validateActivityBehaviorLatency(behavior ActivityBehavior) error {
+	if behavior.MinLatency < 0 || behavior.MaxLatency < 0 {
+		return fmt.Errorf("activity latency must be non-negative")
+	}
+
+	if behavior.MinLatency > behavior.MaxLatency {
+		return fmt.Errorf("minimum activity latency (%v) cannot be greater than maximum activity latency (%v)", behavior.MinLatency, behavior.MaxLatency)
+	}
+
+	if behaviorHasPositiveLatency(behavior) && !behaviorHasGuaranteedModeledOutcome(behavior) {
+		return fmt.Errorf("virtual activity latency for %s requires modeled behavior; real activity fallback with latency is unsupported", behavior.Name)
+	}
+
+	return nil
+}
+
+func behaviorHasPositiveLatency(behavior ActivityBehavior) bool {
+	return behavior.MinLatency > 0 || behavior.MaxLatency > 0
+}
+
+func behaviorHasGuaranteedModeledOutcome(behavior ActivityBehavior) bool {
+	return behavior.ReturnValue != nil ||
+		behavior.ErrorOnly ||
+		behavior.ShouldPanic ||
+		behavior.FailureRate >= 1 ||
+		behavior.TimeoutRate >= 1
+}
+
+func activityFirstParameterIsContextContext(activityType reflect.Type) bool {
+	contextType := reflect.TypeOf((*context.Context)(nil)).Elem()
+	firstParam := activityType.In(0)
+	return firstParam.AssignableTo(contextType) || firstParam.Implements(contextType)
+}
+
 func (s *Simulator) isContextType(t reflect.Type) bool {
 	// Check for context.Context or workflow.Context
 	return t.String() == "context.Context" ||
@@ -295,7 +337,11 @@ func (s *Simulator) setupDynamicActivityMock(activityName string, behavior Activ
 			s.recordActivityCall(call)
 		}()
 
-		return s.activityBehaviorReturns(activityName, behavior, activity, args, &call)
+		returns := s.activityBehaviorReturns(activityName, behavior, activity, args, &call)
+		if call.Latency > 0 {
+			return s.delayedActivityCompletion(activityType, args, returns, call.Latency)
+		}
+		return returns
 	})
 
 	call := s.testenv.OnActivity(activityName, mockArgs...)
@@ -334,6 +380,67 @@ func (s *Simulator) simulatedActivityLatency(behavior ActivityBehavior) time.Dur
 		return 0
 	}
 	return s.RandomDuration(behavior.MinLatency, behavior.MaxLatency)
+}
+
+func (s *Simulator) delayedActivityCompletion(activityType reflect.Type, args []reflect.Value, returns []reflect.Value, latency time.Duration) []reflect.Value {
+	ctx, ok := args[0].Interface().(context.Context)
+	if !ok {
+		panic(fmt.Sprintf("virtual activity latency requires context.Context as first argument, got %s", args[0].Type()))
+	}
+
+	activityInfo := sdkactivity.GetInfo(ctx)
+	taskToken := activityInfo.TaskToken
+	result := activityResult(returns)
+	err := returnedError(returns)
+
+	s.schedulePendingActivityTimeoutEmulation(activityInfo, taskToken, latency)
+
+	s.testenv.RegisterDelayedCallback(func() {
+		_ = s.testenv.CompleteActivity(taskToken, result, err)
+	}, latency)
+
+	return pendingActivityReturns(activityType)
+}
+
+// schedulePendingActivityTimeoutEmulation mirrors Temporal server activity timeout handling for
+// mocked activities that return activity.ErrResultPending. The SDK test environment does not
+// naturally time out these pending async completions before a delayed CompleteActivity callback.
+func (s *Simulator) schedulePendingActivityTimeoutEmulation(activityInfo sdkactivity.Info, taskToken []byte, latency time.Duration) {
+	timeoutDelay, timeoutType, ok := pendingActivityTimeoutBeforeLatency(activityInfo, latency)
+	if !ok {
+		return
+	}
+
+	timeoutErr := temporal.NewTimeoutError(timeoutType, errors.New("activity exceeded virtual timeout"))
+	s.testenv.RegisterDelayedCallback(func() {
+		_ = s.testenv.CompleteActivity(taskToken, nil, timeoutErr)
+	}, timeoutDelay)
+}
+
+func pendingActivityTimeoutBeforeLatency(activityInfo sdkactivity.Info, latency time.Duration) (time.Duration, enumspb.TimeoutType, bool) {
+	timeoutDelay := activityInfo.StartToCloseTimeout
+	timeoutType := enumspb.TIMEOUT_TYPE_START_TO_CLOSE
+
+	if activityInfo.ScheduleToCloseTimeout > 0 && (timeoutDelay == 0 || activityInfo.ScheduleToCloseTimeout < timeoutDelay) {
+		timeoutDelay = activityInfo.ScheduleToCloseTimeout
+		timeoutType = enumspb.TIMEOUT_TYPE_SCHEDULE_TO_CLOSE
+	}
+
+	if timeoutDelay <= 0 || latency <= timeoutDelay {
+		return 0, enumspb.TIMEOUT_TYPE_UNSPECIFIED, false
+	}
+
+	return timeoutDelay, timeoutType, true
+}
+
+func pendingActivityReturns(activityType reflect.Type) []reflect.Value {
+	numOut := activityType.NumOut()
+	returns := make([]reflect.Value, numOut)
+	for i := range numOut - 1 {
+		returns[i] = reflect.Zero(activityType.Out(i))
+	}
+	returns[numOut-1] = reflect.ValueOf(sdkactivity.ErrResultPending)
+	return returns
 }
 
 func (s *Simulator) activityBehaviorReturns(activityName string, behavior ActivityBehavior, activity any, args []reflect.Value, call *ActivityCall) []reflect.Value {
