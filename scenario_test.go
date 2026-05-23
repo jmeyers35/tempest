@@ -192,6 +192,42 @@ func TestScenarioRunKeepsWorkflowNameDistinctFromScenarioName(t *testing.T) {
 		Run()
 }
 
+func TestScenarioRunRegistersActivityBehavior(t *testing.T) {
+	NewScenario(t, activityWorkflow).
+		WithSeed(12345).
+		WithArgs("payment-1").
+		WithActivityBehavior(behaviorActivity, ActivityBehavior{
+			Name:        "BehaviorActivity",
+			ReturnValue: "approved",
+		}).
+		WithProperty(ResultProperty[string]("returns modeled activity result", func(run TypedRunResult[string]) error {
+			require.Equal(t, "approved", run.Result)
+			require.Len(t, run.Trace.ActivityCalls, 1)
+			require.Equal(t, "BehaviorActivity", run.Trace.ActivityCalls[0].Name)
+			return nil
+		})).
+		Run()
+}
+
+func TestScenarioRunRecordsActivityFaultsInTrace(t *testing.T) {
+	NewScenario(t, activityWorkflow).
+		WithSeed(12345).
+		WithArgs("payment-1").
+		WithActivityBehavior(behaviorActivity, ActivityBehavior{
+			Name:         "BehaviorActivity",
+			FailureRate:  1,
+			CustomErrors: []error{errors.New("processor unavailable")},
+		}).
+		WithProperty(RunProperty("workflow observes modeled activity failure", func(run RunResult) error {
+			require.Error(t, run.WorkflowError)
+			require.Contains(t, run.WorkflowError.Error(), "processor unavailable")
+			require.Len(t, run.Trace.ActivityCalls, 1)
+			require.Error(t, run.Trace.ActivityCalls[0].Error)
+			return nil
+		})).
+		Run()
+}
+
 func decodePaymentResult(t *testing.T, run RunResult) paymentResult {
 	t.Helper()
 	var result paymentResult
