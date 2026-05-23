@@ -1,12 +1,17 @@
 package simulator
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	enumspb "go.temporal.io/api/enums/v1"
+	sdkactivity "go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 )
 
@@ -90,8 +95,11 @@ type Simulator struct {
 	eventHistory    []EventRecord
 
 	// Activity management
-	activityBehaviors map[string]ActivityBehavior
-	activityCalls     []ActivityCall
+	activityBehaviors       map[string]ActivityBehavior
+	activityImplementations map[string]any
+	activityMocksSetup      bool
+	activityCalls           []ActivityCall
+	activityCallsMu         sync.Mutex
 
 	// Fault injection
 	faultInjector *FaultInjector
@@ -135,20 +143,21 @@ func NewWithConfig(config SimulatorConfig) (*Simulator, error) {
 	}
 	rng := rand.New(rand.NewPCG(config.Seed, config.Seed))
 	sim := &Simulator{
-		prng:              rng,
-		config:            config,
-		invariants:        make(map[string][]Invariant),
-		eventQueue:        NewEventQueue(),
-		startTime:         time.Unix(0, 0).UTC(),
-		currentTime:       time.Unix(0, 0).UTC(),
-		seed:              config.Seed,
-		tickIncrement:     config.TickIncrement,
-		wfStarted:         make(chan struct{}),
-		wfCompleted:       make(chan struct{}),
-		randomCallCount:   0,
-		eventHistory:      make([]EventRecord, 0),
-		activityBehaviors: make(map[string]ActivityBehavior),
-		activityCalls:     make([]ActivityCall, 0),
+		prng:                    rng,
+		config:                  config,
+		invariants:              make(map[string][]Invariant),
+		eventQueue:              NewEventQueue(),
+		startTime:               time.Unix(0, 0).UTC(),
+		currentTime:             time.Unix(0, 0).UTC(),
+		seed:                    config.Seed,
+		tickIncrement:           config.TickIncrement,
+		wfStarted:               make(chan struct{}),
+		wfCompleted:             make(chan struct{}),
+		randomCallCount:         0,
+		eventHistory:            make([]EventRecord, 0),
+		activityBehaviors:       make(map[string]ActivityBehavior),
+		activityImplementations: make(map[string]any),
+		activityCalls:           make([]ActivityCall, 0),
 	}
 
 	// Initialize fault injector after sim is created to avoid circular reference
@@ -214,16 +223,22 @@ func (s *Simulator) RegisterActivityWithBehavior(activity any, behavior Activity
 		return fmt.Errorf("invalid activity signature for %s: %w", behavior.Name, err)
 	}
 
-	// Register behavior for simulation
-	s.activityBehaviors[behavior.Name] = behavior
-
-	// Register the actual activity implementation
-	s.testenv.RegisterActivity(activity)
-
-	// Set up dynamic activity mock that respects behavior configuration
-	if err := s.setupDynamicActivityMock(behavior.Name, behavior, activity); err != nil {
-		return fmt.Errorf("failed to setup activity mock for %s: %w", behavior.Name, err)
+	activityType := reflect.TypeOf(activity)
+	if err := s.validateActivityReturns(behavior.Name, activityType); err != nil {
+		return err
 	}
+
+	// Register behavior for simulation.
+	s.activityBehaviors[behavior.Name] = behavior
+	s.activityImplementations[behavior.Name] = activity
+	s.activityMocksSetup = false
+
+	// Register the activity under the behavior name. This allows workflows to call
+	// string activity names that differ from the Go function name while still using
+	// the upstream SDK's public test-environment mocking seam. The matching mock is
+	// installed later, immediately before Run, so callers can register multiple
+	// behavior activities before any OnActivity calls are created.
+	s.testenv.RegisterActivityWithOptions(activity, sdkactivity.RegisterOptions{Name: behavior.Name})
 
 	return nil
 }
@@ -256,57 +271,186 @@ func (s *Simulator) isContextType(t reflect.Type) bool {
 		(t.Kind() == reflect.Interface && t.Name() == "Context")
 }
 
-// setupDynamicActivityMock creates a type-safe mock based on the activity signature
+// setupDynamicActivityMock creates a type-safe mock based on the activity signature.
 func (s *Simulator) setupDynamicActivityMock(activityName string, behavior ActivityBehavior, activity any) error {
 	activityType := reflect.TypeOf(activity)
+	if err := s.validateActivityReturns(activityName, activityType); err != nil {
+		return err
+	}
 
-	// Create mock arguments based on function signature
+	// Create mock arguments based on function signature.
 	mockArgs := make([]any, activityType.NumIn())
 	for i := range mockArgs {
 		mockArgs[i] = mock.Anything
 	}
 
-	// Create return values based on function signature and behavior
-	var mockReturns []any
-
-	if behavior.ErrorOnly {
-		// Activity returns only error
-		mockReturns = []any{nil}
-	} else {
-		// Determine return values from function signature
-		numOut := activityType.NumOut()
-		if numOut == 0 {
-			return fmt.Errorf("activity %s must return at least error", activityName)
+	replacement := reflect.MakeFunc(activityType, func(args []reflect.Value) []reflect.Value {
+		call := ActivityCall{
+			Name:      activityName,
+			Args:      activityArgs(args),
+			Timestamp: s.testenv.Now().UTC(),
+			Latency:   s.simulatedActivityLatency(behavior),
 		}
+		defer func() {
+			s.recordActivityCall(call)
+		}()
 
-		mockReturns = make([]any, numOut)
+		return s.activityBehaviorReturns(activityName, behavior, activity, args, &call)
+	})
 
-		// Last return value should be error
-		if !activityType.Out(numOut - 1).Implements(reflect.TypeOf((*error)(nil)).Elem()) {
-			return fmt.Errorf("activity %s must return error as last return value", activityName)
-		}
-
-		// Set up return values
-		for i := range numOut - 1 {
-			if behavior.ReturnValue != nil {
-				mockReturns[i] = behavior.ReturnValue
-			} else {
-				mockReturns[i] = reflect.Zero(activityType.Out(i)).Interface()
-			}
-		}
-		mockReturns[numOut-1] = nil // error
-	}
-
-	// Set up the mock with proper signature
 	call := s.testenv.OnActivity(activityName, mockArgs...)
-	call.Return(mockReturns...)
+	call.Return(replacement.Interface())
 
 	return nil
 }
 
-// GetActivityCalls returns the history of activity calls
+func (s *Simulator) validateActivityReturns(activityName string, activityType reflect.Type) error {
+	numOut := activityType.NumOut()
+	if numOut == 0 {
+		return fmt.Errorf("activity %s must return at least error", activityName)
+	}
+
+	if !activityType.Out(numOut - 1).Implements(reflect.TypeOf((*error)(nil)).Elem()) {
+		return fmt.Errorf("activity %s must return error as last return value", activityName)
+	}
+
+	return nil
+}
+
+func activityArgs(args []reflect.Value) []any {
+	if len(args) <= 1 {
+		return nil
+	}
+
+	activityArgs := make([]any, 0, len(args)-1)
+	for _, arg := range args[1:] {
+		activityArgs = append(activityArgs, arg.Interface())
+	}
+	return activityArgs
+}
+
+func (s *Simulator) simulatedActivityLatency(behavior ActivityBehavior) time.Duration {
+	if behavior.MinLatency == 0 && behavior.MaxLatency == 0 {
+		return 0
+	}
+	return s.RandomDuration(behavior.MinLatency, behavior.MaxLatency)
+}
+
+func (s *Simulator) activityBehaviorReturns(activityName string, behavior ActivityBehavior, activity any, args []reflect.Value, call *ActivityCall) []reflect.Value {
+	activityType := reflect.TypeOf(activity)
+
+	if err := s.faultInjector.GetActivityFault(activityName); err != nil {
+		call.Error = err
+		return errorActivityReturns(activityType, err)
+	}
+
+	if behavior.ShouldPanic {
+		panic(fmt.Sprintf("simulated panic in activity %s", activityName))
+	}
+
+	if behavior.TimeoutRate > 0 && s.Random() < behavior.TimeoutRate {
+		err := temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_START_TO_CLOSE, errors.New("simulated activity timeout"))
+		call.Error = err
+		s.faultInjector.recordFault(FaultActivityTimeout, activityName, "Simulated activity timeout")
+		return errorActivityReturns(activityType, err)
+	}
+
+	if behavior.FailureRate > 0 && s.Random() < behavior.FailureRate {
+		err := s.activityFailureError(behavior)
+		call.Error = err
+		s.faultInjector.recordFault(FaultActivityError, activityName, fmt.Sprintf("Simulated activity failure: %v", err))
+		return errorActivityReturns(activityType, err)
+	}
+
+	if behavior.ReturnValue != nil || behavior.ErrorOnly {
+		returns := successActivityReturns(activityType, behavior.ReturnValue)
+		call.Result = activityResult(returns)
+		return returns
+	}
+
+	returns := reflect.ValueOf(activity).Call(args)
+	call.Result = activityResult(returns)
+	if err := returnedError(returns); err != nil {
+		call.Error = err
+	}
+	return returns
+}
+
+func (s *Simulator) activityFailureError(behavior ActivityBehavior) error {
+	if len(behavior.CustomErrors) == 0 {
+		return errors.New("simulated activity failure")
+	}
+	return behavior.CustomErrors[s.RandomInt(len(behavior.CustomErrors))]
+}
+
+func successActivityReturns(activityType reflect.Type, returnValue any) []reflect.Value {
+	numOut := activityType.NumOut()
+	returns := make([]reflect.Value, numOut)
+	for i := range numOut - 1 {
+		returns[i] = valueForReturn(activityType.Out(i), returnValue)
+	}
+	returns[numOut-1] = reflect.Zero(activityType.Out(numOut - 1))
+	return returns
+}
+
+func errorActivityReturns(activityType reflect.Type, err error) []reflect.Value {
+	numOut := activityType.NumOut()
+	returns := make([]reflect.Value, numOut)
+	for i := range numOut - 1 {
+		returns[i] = reflect.Zero(activityType.Out(i))
+	}
+	returns[numOut-1] = reflect.ValueOf(err)
+	return returns
+}
+
+func valueForReturn(returnType reflect.Type, returnValue any) reflect.Value {
+	if returnValue == nil {
+		return reflect.Zero(returnType)
+	}
+
+	value := reflect.ValueOf(returnValue)
+	if value.Type().AssignableTo(returnType) {
+		return value
+	}
+	if value.Type().ConvertibleTo(returnType) {
+		return value.Convert(returnType)
+	}
+	return reflect.Zero(returnType)
+}
+
+func activityResult(returns []reflect.Value) any {
+	if len(returns) <= 1 {
+		return nil
+	}
+	return returns[0].Interface()
+}
+
+func returnedError(returns []reflect.Value) error {
+	if len(returns) == 0 {
+		return nil
+	}
+
+	last := returns[len(returns)-1]
+	if last.IsNil() {
+		return nil
+	}
+	return last.Interface().(error)
+}
+
+func (s *Simulator) recordActivityCall(call ActivityCall) {
+	s.activityCallsMu.Lock()
+	defer s.activityCallsMu.Unlock()
+	s.activityCalls = append(s.activityCalls, call)
+}
+
+// GetActivityCalls returns the history of activity calls.
 func (s *Simulator) GetActivityCalls() []ActivityCall {
-	return s.activityCalls
+	s.activityCallsMu.Lock()
+	defer s.activityCallsMu.Unlock()
+
+	calls := make([]ActivityCall, len(s.activityCalls))
+	copy(calls, s.activityCalls)
+	return calls
 }
 
 func (s *Simulator) RegisterInvariant(wf any, invariant Invariant) {
@@ -322,6 +466,22 @@ func (s *Simulator) RegisterInvariant(wf any, invariant Invariant) {
 func (s *Simulator) SetTickDuration(d time.Duration) {
 	s.tickIncrement = d
 	s.config.TickIncrement = d
+}
+
+func (s *Simulator) setupActivityBehaviorMocks() error {
+	if s.activityMocksSetup {
+		return nil
+	}
+
+	for activityName, activity := range s.activityImplementations {
+		behavior := s.activityBehaviors[activityName]
+		if err := s.setupDynamicActivityMock(activityName, behavior, activity); err != nil {
+			return fmt.Errorf("failed to setup activity mock for %s: %w", activityName, err)
+		}
+	}
+
+	s.activityMocksSetup = true
+	return nil
 }
 
 // GetSeed returns the seed used for this simulation
@@ -441,10 +601,17 @@ func (s *Simulator) Run(wf any, input ...any) error {
 		return fmt.Errorf("workflow validation failed: %w", err)
 	}
 
+	if err := s.setupActivityBehaviorMocks(); err != nil {
+		return err
+	}
+
 	s.ticks = 0
 	s.runErr = nil
 	s.eventQueue = NewEventQueue()
 	s.eventHistory = s.eventHistory[:0]
+	s.activityCallsMu.Lock()
+	s.activityCalls = s.activityCalls[:0]
+	s.activityCallsMu.Unlock()
 	s.currentTime = s.startTime
 	s.wfStarted = make(chan struct{})
 	s.wfCompleted = make(chan struct{})
