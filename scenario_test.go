@@ -81,3 +81,61 @@ func TestScenarioBuilderStoresConfiguration(t *testing.T) {
 	require.Len(t, scenario.args, 1)
 	require.Len(t, scenario.properties, 1)
 }
+
+func TestScenarioRunExecutesOneSubtestPerRun(t *testing.T) {
+	seen := make([]int, 0)
+
+	NewScenario(t, successfulWorkflow).
+		WithSeed(12345).
+		WithRuns(3).
+		WithArgs(paymentRequest{Amount: 100}).
+		WithProperty(RunProperty("record run", func(run RunResult) error {
+			seen = append(seen, run.RunIndex)
+			require.Equal(t, "completed", decodePaymentResult(t, run).Status)
+			return nil
+		})).
+		Run()
+
+	require.Equal(t, []int{0, 1, 2}, seen)
+}
+
+func TestScenarioRunUsesDerivedSeeds(t *testing.T) {
+	seen := make([]uint64, 0)
+
+	NewScenario(t, successfulWorkflow).
+		WithSeed(12345).
+		WithRuns(2).
+		WithArgs(paymentRequest{Amount: 100}).
+		WithProperty(RunProperty("record seed", func(run RunResult) error {
+			seen = append(seen, run.Seed)
+			return nil
+		})).
+		Run()
+
+	require.Equal(t, []uint64{deriveRunSeed(12345, 0), deriveRunSeed(12345, 1)}, seen)
+}
+
+func TestScenarioRunInstallsDefaultNoErrorProperty(t *testing.T) {
+	NewScenario(t, successfulWorkflow).
+		WithSeed(12345).
+		WithArgs(paymentRequest{Amount: 100}).
+		Run()
+}
+
+func TestScenarioRunPropertyCanAssertWorkflowError(t *testing.T) {
+	NewScenario(t, workflowReturnsError).
+		WithSeed(12345).
+		WithProperty(RunProperty("expected workflow error", func(run RunResult) error {
+			require.Error(t, run.WorkflowError)
+			require.Contains(t, run.WorkflowError.Error(), "workflow failed")
+			return nil
+		})).
+		Run()
+}
+
+func decodePaymentResult(t *testing.T, run RunResult) paymentResult {
+	t.Helper()
+	var result paymentResult
+	require.NoError(t, run.WorkflowResult(&result))
+	return result
+}

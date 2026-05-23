@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	sim "github.com/jmeyers35/tempest/pkg/simulator"
 )
 
 type ScenarioT interface {
@@ -126,7 +128,93 @@ func (s *Scenario) WithRegister(register func(*Simulator)) *Scenario {
 
 func (s *Scenario) Run() {
 	s.t.Helper()
-	s.t.Fatalf("scenario Run is implemented in a later task")
+	baseSeed := scenarioBaseSeed(s.seed)
+	properties := s.properties
+	if len(properties) == 0 {
+		properties = []Property{defaultNoWorkflowErrorProperty()}
+	}
+
+	for runIndex := 0; runIndex < s.runs; runIndex++ {
+		runIndex := runIndex
+		runSeed := deriveRunSeed(baseSeed, runIndex)
+		subtestName := fmt.Sprintf("run-%03d_seed-%d", runIndex, runSeed)
+
+		ok := s.t.Run(subtestName, func(t *testing.T) {
+			t.Helper()
+			runResult, err := s.executeRun(t, runIndex, runSeed)
+			if err != nil {
+				t.Fatalf("%s", formatFailureReport(runResult, err))
+			}
+
+			for _, property := range properties {
+				if err := property.Check(runResult); err != nil {
+					wrapped := fmt.Errorf("property %q failed: %w", property.Name(), err)
+					t.Fatalf("%s", formatFailureReport(runResult, wrapped))
+				}
+			}
+		})
+		if !ok {
+			return
+		}
+	}
+}
+
+func (s *Scenario) executeRun(t *testing.T, runIndex int, runSeed uint64) (RunResult, error) {
+	t.Helper()
+
+	config := DefaultConfig()
+	if s.hasConfig {
+		config = s.config
+	}
+	config.Seed = runSeed
+
+	simulator, err := sim.NewWithConfig(config)
+	if err != nil {
+		return s.emptyRunResult(runIndex, runSeed), err
+	}
+
+	simulator.RegisterWorkflow(s.workflow)
+	for _, activity := range s.activities {
+		simulator.RegisterActivity(activity.activity)
+	}
+	for _, behavior := range s.behaviors {
+		if err := simulator.RegisterActivityWithBehavior(behavior.activity, behavior.behavior); err != nil {
+			return s.runResultFromSimulator(simulator, runIndex, runSeed), err
+		}
+	}
+	for _, register := range s.registers {
+		register(simulator)
+	}
+
+	runErr := simulator.Run(s.workflow, s.args...)
+	workflowErr := simulator.WorkflowError()
+	if runErr != nil && workflowErr == nil {
+		return s.runResultFromSimulator(simulator, runIndex, runSeed), runErr
+	}
+
+	return s.runResultFromSimulator(simulator, runIndex, runSeed), nil
+}
+
+func (s *Scenario) emptyRunResult(runIndex int, runSeed uint64) RunResult {
+	return RunResult{
+		ScenarioName: s.name,
+		RunIndex:     runIndex,
+		Seed:         runSeed,
+		Args:         append([]any(nil), s.args...),
+		WorkflowName: s.name,
+	}
+}
+
+func (s *Scenario) runResultFromSimulator(simulator *Simulator, runIndex int, runSeed uint64) RunResult {
+	result := s.emptyRunResult(runIndex, runSeed)
+	result.WorkflowError = simulator.WorkflowError()
+	result.Trace = Trace{
+		ActivityCalls: simulator.GetActivityCalls(),
+		Faults:        simulator.GetFaultHistory(),
+		Events:        simulator.GetEventHistory(),
+	}
+	result.workflowResult = simulator.WorkflowResult
+	return result
 }
 
 func workflowName(workflow any) string {
