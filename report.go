@@ -11,7 +11,8 @@ func formatFailureReport(run RunResult, err error) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "scenario %q failed\n", run.ScenarioName)
 	fmt.Fprintf(&b, "run index: %d\n", run.RunIndex)
-	fmt.Fprintf(&b, "seed: %d\n", run.Seed)
+	fmt.Fprintf(&b, "base seed: %d\n", run.BaseSeed)
+	fmt.Fprintf(&b, "run seed: %d\n", run.Seed)
 	fmt.Fprintf(&b, "workflow: %s\n", run.WorkflowName)
 	fmt.Fprintf(&b, "args: %v\n", run.Args)
 	fmt.Fprintf(&b, "error: %v\n", err)

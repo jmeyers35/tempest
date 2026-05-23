@@ -156,7 +156,8 @@ A run property executes after each workflow execution. It receives the externall
 type RunResult struct {
     ScenarioName  string
     RunIndex      int
-    Seed          uint64
+    BaseSeed      uint64
+    Seed          uint64 // derived run seed
     Args          []any
 
     WorkflowName  string
@@ -280,7 +281,7 @@ derivedSeed = stableHash(baseSeed, runIndex)
 
 Do not use plain `baseSeed + runIndex`; adjacent seeds can produce correlated pseudo-random streams depending on the generator. A small deterministic uint64 mixer is enough.
 
-A failed run can be reproduced either by rerunning the full campaign with the same base seed:
+A failed run can be reproduced by rerunning the full campaign with the same base seed:
 
 ```go
 tempest.NewScenario(t, PaymentWorkflow).
@@ -289,14 +290,7 @@ tempest.NewScenario(t, PaymentWorkflow).
     Run()
 ```
 
-or by using the reported derived seed as a one-run campaign:
-
-```go
-tempest.NewScenario(t, PaymentWorkflow).
-    WithSeed(11400714819323198485).
-    WithRuns(1).
-    Run()
-```
+For targeted reproduction, keep or set `WithSeed(...)` to the reported base seed and rerun the failing subtest/run index, for example with `go test -run 'TestPaymentScenario/run-037_seed-...'`. Do not pass the reported derived run seed back to `WithSeed` with `WithRuns(1)`: `WithSeed` accepts the base seed and Tempest will derive again.
 
 A future `WithRunSeed(...)` helper can make targeted reproduction more explicit, but it is not required for the first version.
 
@@ -307,7 +301,8 @@ On failure, Tempest should print a compact report for the failing run:
 ```text
 scenario "payment fault campaign" failed
 run index: 37
-seed: 987654
+base seed: 12345
+run seed: 987654
 workflow: PaymentWorkflow
 args: [{Amount:100}]
 error: property "invalid payments never complete" failed: invalid payment completed
@@ -327,7 +322,8 @@ The report should include:
 
 - scenario name
 - run index
-- derived seed
+- base seed
+- derived run seed
 - workflow name
 - workflow args
 - workflow result or workflow error when available
@@ -397,7 +393,7 @@ Core tests should cover:
 9. `ResultProperty[T]` decodes typed workflow results and fails closed on workflow errors.
 10. workflow application errors are exposed to run properties rather than preemptively failing the harness.
 11. scenarios with no properties install a default no-workflow-error property.
-12. failure reports include scenario name, run index, seed, args, workflow result/error, property error, fault history, and recent events.
+12. failure reports include scenario name, run index, base seed, derived run seed, args, workflow result/error, property error, fault history, and recent events.
 13. invalid builder and property inputs fail through the test handle.
 
 Because `testing.T` is hard to inspect directly, tests can use a small fake `testing.TB` where possible. Behavior requiring real subtests should be verified with package-level tests that intentionally exercise successful scenarios; failure formatting can be tested through report-building helpers.

@@ -115,6 +115,7 @@ func TestScenarioRunExecutesOneSubtestPerRun(t *testing.T) {
 }
 
 func TestScenarioRunUsesDerivedSeeds(t *testing.T) {
+	baseSeeds := make([]uint64, 0)
 	seen := make([]uint64, 0)
 
 	NewScenario(t, successfulWorkflow).
@@ -122,11 +123,13 @@ func TestScenarioRunUsesDerivedSeeds(t *testing.T) {
 		WithRuns(2).
 		WithArgs(paymentRequest{Amount: 100}).
 		WithProperty(RunProperty("record seed", func(run RunResult) error {
+			baseSeeds = append(baseSeeds, run.BaseSeed)
 			seen = append(seen, run.Seed)
 			return nil
 		})).
 		Run()
 
+	require.Equal(t, []uint64{uint64(12345), uint64(12345)}, baseSeeds)
 	require.Equal(t, []uint64{deriveRunSeed(12345, 0), deriveRunSeed(12345, 1)}, seen)
 }
 

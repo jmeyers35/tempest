@@ -12,6 +12,7 @@ func TestFormatFailureReportIncludesReproductionDetails(t *testing.T) {
 	report := formatFailureReport(RunResult{
 		ScenarioName:  "payment campaign",
 		RunIndex:      37,
+		BaseSeed:      12345,
 		Seed:          987654,
 		WorkflowName:  "PaymentWorkflow",
 		Args:          []any{paymentRequest{Amount: 100}},
@@ -25,7 +26,9 @@ func TestFormatFailureReportIncludesReproductionDetails(t *testing.T) {
 
 	require.Contains(t, report, "scenario \"payment campaign\" failed")
 	require.Contains(t, report, "run index: 37")
-	require.Contains(t, report, "seed: 987654")
+	require.Contains(t, report, "base seed: 12345")
+	require.Contains(t, report, "run seed: 987654")
+	require.NotContains(t, report, "\nseed:")
 	require.Contains(t, report, "workflow: PaymentWorkflow")
 	require.Contains(t, report, "args: [{100}]")
 	require.Contains(t, report, "error: property failed")

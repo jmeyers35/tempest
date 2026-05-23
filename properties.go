@@ -13,6 +13,7 @@ type Trace struct {
 type RunResult struct {
 	ScenarioName  string
 	RunIndex      int
+	BaseSeed      uint64
 	Seed          uint64
 	Args          []any
 	WorkflowName  string

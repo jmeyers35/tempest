@@ -95,7 +95,7 @@ Run the scenario with the Go test runner:
 go test ./...
 ```
 
-Tempest creates one subtest per run, for example `run-000_seed-...`, `run-001_seed-...`, and so on. If a run fails, the failure report includes the scenario name, run index, deterministic seed, workflow error, activity calls, injected faults, and recent events.
+Tempest creates one subtest per run, for example `run-000_seed-...`, `run-001_seed-...`, and so on. If a run fails, the failure report includes the scenario name, run index, base seed, derived run seed, workflow error, activity calls, injected faults, and recent events.
 
 ## Key Features
 
@@ -273,7 +273,7 @@ Tempest creates a controlled Temporal test environment for each scenario run:
 4. **Modeled activity behavior is installed** for registered behavior rules.
 5. **The workflow executes under Temporal test virtual time**.
 6. **Properties are checked** against the run result and trace.
-7. **Failures include reproducible context** so the run can be debugged with the same seed and inputs.
+7. **Failures include reproducible context** including the base seed and derived run seed so the run can be debugged with the same base seed, run index, and inputs.
 
 This approach enables scenario tests that would be difficult to reproduce reliably with wall-clock sleeps, ad hoc mocks, or one-off `main` programs.
 
@@ -289,7 +289,7 @@ This approach enables scenario tests that would be difficult to reproduce reliab
 
 ### Debugging
 
-- **Keep the original base `WithSeed(...)` value**; per-run seeds are derived from that base seed and the run index.
+- **Use the reported base seed as `WithSeed(...)`**; the reported run seed is the derived simulator seed for that run, not the value to pass back to `WithSeed`.
 - **Rerun the failing subtest/run index** from the failure output, for example `go test -run 'TestPaymentScenario/run-037_seed-...'`.
 - **Reduce `WithRuns` temporarily** only when the failing run index is still included.
 - **Inspect `run.Trace.ActivityCalls` and `run.Trace.Faults`** inside properties or failure output.

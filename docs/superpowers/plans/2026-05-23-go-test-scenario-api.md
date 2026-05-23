@@ -395,7 +395,8 @@ type Trace struct {
 type RunResult struct {
     ScenarioName  string
     RunIndex      int
-    Seed          uint64
+    BaseSeed      uint64
+    Seed          uint64 // derived run seed
     Args          []any
     WorkflowName  string
     WorkflowError error
@@ -967,9 +968,10 @@ package tempest
 import "fmt"
 
 func formatFailureReport(run RunResult, err error) string {
-    return fmt.Sprintf("scenario %q failed\nrun index: %d\nseed: %d\nworkflow: %s\nargs: %v\nerror: %v",
+    return fmt.Sprintf("scenario %q failed\nrun index: %d\nbase seed: %d\nrun seed: %d\nworkflow: %s\nargs: %v\nerror: %v",
         run.ScenarioName,
         run.RunIndex,
+        run.BaseSeed,
         run.Seed,
         run.WorkflowName,
         run.Args,
@@ -1121,6 +1123,7 @@ func TestFormatFailureReportIncludesReproductionDetails(t *testing.T) {
     report := formatFailureReport(RunResult{
         ScenarioName: "payment campaign",
         RunIndex:    37,
+        BaseSeed:    12345,
         Seed:        987654,
         WorkflowName: "PaymentWorkflow",
         Args:        []any{paymentRequest{Amount: 100}},
@@ -1134,7 +1137,8 @@ func TestFormatFailureReportIncludesReproductionDetails(t *testing.T) {
 
     require.Contains(t, report, "scenario \"payment campaign\" failed")
     require.Contains(t, report, "run index: 37")
-    require.Contains(t, report, "seed: 987654")
+    require.Contains(t, report, "base seed: 12345")
+    require.Contains(t, report, "run seed: 987654")
     require.Contains(t, report, "workflow: PaymentWorkflow")
     require.Contains(t, report, "args: [{100}]")
     require.Contains(t, report, "error: property failed")
@@ -1227,7 +1231,8 @@ func formatFailureReport(run RunResult, err error) string {
     var b strings.Builder
     fmt.Fprintf(&b, "scenario %q failed\n", run.ScenarioName)
     fmt.Fprintf(&b, "run index: %d\n", run.RunIndex)
-    fmt.Fprintf(&b, "seed: %d\n", run.Seed)
+    fmt.Fprintf(&b, "base seed: %d\n", run.BaseSeed)
+    fmt.Fprintf(&b, "run seed: %d\n", run.Seed)
     fmt.Fprintf(&b, "workflow: %s\n", run.WorkflowName)
     fmt.Fprintf(&b, "args: %v\n", run.Args)
     fmt.Fprintf(&b, "error: %v\n", err)
