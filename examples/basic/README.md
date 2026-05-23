@@ -11,7 +11,7 @@ This example demonstrates running a Tempest scenario through the normal Go test 
 
 ## Files
 
-- `workflow.go` - A simple workflow that modifies account balance
+- `workflow.go` - A simple workflow that returns an updated account balance
 - `basic_test.go` - Tempest scenario setup and properties
 
 ## How to run

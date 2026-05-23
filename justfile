@@ -12,9 +12,9 @@ test:
 tidy:
     go mod tidy
 
-# Run basic example
+# Run basic example through the Go test runner
 example-basic:
-    go run examples/basic/*.go
+    go test ./examples/basic
 
 # Run payment processing example
 example-payment:
