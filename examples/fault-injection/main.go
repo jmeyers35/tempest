@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,22 +16,6 @@ func main() {
 	config.MaxTicks = 200 // Allow more ticks for fault scenarios
 	config.EnableEventJitter = true
 
-	// Add fault injection configurations
-	config.FaultConfigs = []simulator.FaultConfig{
-		{
-			Type:        simulator.FaultActivityError,
-			Probability: 0.05, // 5% chance of activity failures
-		},
-		{
-			Type:        simulator.FaultNetworkDelay,
-			Probability: 0.1, // 10% chance of network delays
-		},
-		{
-			Type:        simulator.FaultActivityTimeout,
-			Probability: 0.03, // 3% chance of timeouts
-		},
-	}
-
 	sim, err := simulator.NewWithConfig(config)
 	if err != nil {
 		fmt.Printf("Failed to create simulator: %v\n", err)
@@ -43,13 +28,50 @@ func main() {
 	activities := &PaymentActivities{}
 
 	sim.RegisterWorkflow(wf.ProcessPayment)
-	sim.RegisterActivity(activities.ValidateCustomer)
-	sim.RegisterActivity(activities.ReserveFunds)
-	sim.RegisterActivity(activities.ProcessCharge)
-	sim.RegisterActivity(activities.ReleaseReservation)
-	sim.RegisterActivity(activities.SendCustomerNotification)
-	sim.RegisterActivity(activities.SendMerchantNotification)
-	sim.RegisterActivity(activities.UpdateMerchantAccount)
+
+	// Register activities through Tempest's explicit behavior API. This uses
+	// Temporal's upstream TestWorkflowEnvironment activity mock seam, so it is
+	// compatible with the stock SDK and does not require fork-only internals.
+	mustRegister := func(err error) {
+		if err != nil {
+			panic(err)
+		}
+	}
+	mustRegister(sim.RegisterActivityWithBehavior(activities.ValidateCustomer, simulator.ActivityBehavior{
+		Name:        "ValidateCustomer",
+		ReturnValue: true,
+		MinLatency:  25 * time.Millisecond,
+		MaxLatency:  75 * time.Millisecond,
+	}))
+	mustRegister(sim.RegisterActivityWithBehavior(activities.ReserveFunds, simulator.ActivityBehavior{
+		Name:        "ReserveFunds",
+		ReturnValue: "reservation_12345",
+		MinLatency:  50 * time.Millisecond,
+		MaxLatency:  150 * time.Millisecond,
+	}))
+	mustRegister(sim.RegisterActivityWithBehavior(activities.ProcessCharge, simulator.ActivityBehavior{
+		Name:         "ProcessCharge",
+		ReturnValue:  "charge_12345",
+		MinLatency:   100 * time.Millisecond,
+		MaxLatency:   250 * time.Millisecond,
+		CustomErrors: []error{errors.New("payment processor unavailable")},
+	}))
+	mustRegister(sim.RegisterActivityWithBehavior(activities.ReleaseReservation, simulator.ActivityBehavior{
+		Name:      "ReleaseReservation",
+		ErrorOnly: true,
+	}))
+	mustRegister(sim.RegisterActivityWithBehavior(activities.SendCustomerNotification, simulator.ActivityBehavior{
+		Name:      "SendCustomerNotification",
+		ErrorOnly: true,
+	}))
+	mustRegister(sim.RegisterActivityWithBehavior(activities.SendMerchantNotification, simulator.ActivityBehavior{
+		Name:      "SendMerchantNotification",
+		ErrorOnly: true,
+	}))
+	mustRegister(sim.RegisterActivityWithBehavior(activities.UpdateMerchantAccount, simulator.ActivityBehavior{
+		Name:        "UpdateMerchantAccount",
+		ReturnValue: true,
+	}))
 
 	// Add multiple invariants
 	sim.RegisterInvariant(wf.ProcessPayment, simulator.Invariant{
@@ -65,8 +87,10 @@ func main() {
 		},
 	})
 
-	// Manually inject some faults for demonstration
-	sim.InjectActivityFault("bank_api_call", fmt.Errorf("bank API temporarily unavailable"))
+	// Manually inject a fault for a named activity. Because ProcessCharge was
+	// registered with RegisterActivityWithBehavior, the workflow will observe this
+	// error when it schedules that activity.
+	sim.InjectActivityFault("ProcessCharge", errors.New("bank API temporarily unavailable"))
 	sim.InjectNetworkDelay("database_connection", 2*time.Second)
 
 	fmt.Println("🎯 Starting simulation with fault injection...")
@@ -79,6 +103,19 @@ func main() {
 	fmt.Printf("  Random calls made: %d\n", sim.GetRandomCallCount())
 	fmt.Printf("  Events processed: %d\n", len(sim.GetEventHistory()))
 	fmt.Printf("  Faults injected: %d\n", len(sim.GetFaultHistory()))
+	fmt.Printf("  Activity calls observed: %d\n", len(sim.GetActivityCalls()))
+
+	// Print activity call history
+	if len(sim.GetActivityCalls()) > 0 {
+		fmt.Println("\n🎬 Activity Calls:")
+		for i, call := range sim.GetActivityCalls() {
+			status := "success"
+			if call.Error != nil {
+				status = fmt.Sprintf("failed: %v", call.Error)
+			}
+			fmt.Printf("  %d. %s %s (simulated latency: %v)\n", i+1, call.Name, status, call.Latency)
+		}
+	}
 
 	// Print fault history
 	if len(sim.GetFaultHistory()) > 0 {

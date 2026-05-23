@@ -2,7 +2,7 @@
 
 **Deterministic Simulation Testing for Temporal Workflows**
 
-Tempest is a testing framework for deterministic Temporal workflow simulation. It currently focuses on reproducible execution, event history, invariant checks, and fault configuration/history, with deeper automatic activity fault injection on the roadmap.
+Tempest is a testing framework for deterministic Temporal workflow simulation. It currently focuses on reproducible execution, event history, invariant checks, and explicit activity fault behavior built on Temporal's upstream test environment.
 
 ## Why Tempest?
 
@@ -16,7 +16,7 @@ Testing distributed workflows is notoriously difficult. Traditional approaches s
 Tempest solves these problems by providing:
 
 ✅ **Deterministic execution** - same seed, same results, every time  
-✅ **Fault scenario modeling** - configure and record injected fault scenarios, with automatic activity fault behavior evolving  
+✅ **Fault scenario modeling** - configure explicit activity behavior and record injected fault scenarios\
 ✅ **Business invariant validation** - ensure correctness under all conditions  
 ✅ **Reproducible results** - debug issues with confidence  
 
@@ -99,22 +99,22 @@ func main() {
 - **Event-driven simulation** with priority-based scheduling
 
 ### 💥 Fault Injection (current + roadmap)  
-- **Fault configuration and history** - define fault types and inspect what was injected
-- **Manual fault injection** - record targeted activity and network scenarios
-- **Activity-level behavior** - activity failure/timeout injection is a follow-up area
+- **Explicit activity behavior** - register activities with failure rates, timeout rates, static results, custom errors, and simulated latency metadata
+- **Manual activity faults** - inject targeted errors for activities registered with `RegisterActivityWithBehavior`
+- **Fault and activity history** - inspect injected faults and observed activity calls
 - **Network simulation** - richer delay, partition, and connectivity behavior is on the roadmap
 
 ### 🔍 Business Logic Validation
 - **Invariant checking** - validate business rules at each simulation step
 - **Event and fault history tracking** - inspect simulator execution and injected fault records
-- **Activity call monitoring** - detailed invocation/result/latency tracking is planned
+- **Activity call monitoring** - invocation/result/error/latency metadata is recorded for activities registered with behavior
 - **Complete audit trail** - full event history for debugging
 
 ### 🏗️ Temporal Integration
 - Uses Temporal's `TestWorkflowEnvironment` for isolation
 - **Zero code changes** to existing workflows
-- **Activity mocking** and behavior configuration
-- **Retry policy compatibility** - run workflows that use Temporal retry policies; automatic timeout injection is planned
+- **Activity mocking** and behavior configuration through upstream Temporal test APIs
+- **Retry policy compatibility** - run workflows that use Temporal retry policies and explicit injected activity errors/timeouts
 
 ## Examples
 
@@ -128,7 +128,7 @@ The [`examples/payment-processing/`](examples/payment-processing/) demonstrates 
 
 ### Advanced Fault Injection  
 
-The [`examples/fault-injection/`](examples/fault-injection/) shows fault configuration/history reporting alongside normal Temporal activity execution.
+The [`examples/fault-injection/`](examples/fault-injection/) shows explicit activity behavior, manual faults, and activity/fault history reporting.
 
 ## Configuration
 
@@ -147,24 +147,29 @@ config := simulator.SimulatorConfig{
 
 ### Activity Behavior Configuration
 
-`RegisterActivityWithBehavior` currently configures static Temporal test mock returns. `ReturnValue` and `ErrorOnly` affect the mock result; failure, timeout, latency, and custom-error fields are planned/experimental metadata and are not automatically applied yet.
+`RegisterActivityWithBehavior` is the supported fault-injection path. It registers the activity under `Name` and installs an upstream Temporal `TestWorkflowEnvironment.OnActivity` replacement. Workflows do not need code changes, but tests must opt in by registering activities through Tempest's behavior API.
 
 ```go
 sim.RegisterActivityWithBehavior(ProcessPayment, simulator.ActivityBehavior{
-    Name:        "ProcessPayment",
-    ReturnValue: paymentResult, // Static result returned by the activity mock
-    ErrorOnly:   false,         // Set true for activities that return only error
+    Name:        "ProcessPayment", // Name used by workflow.ExecuteActivity
+    ReturnValue: paymentResult,    // Static successful result; omit to call the real activity
+    ErrorOnly:   false,            // Set true for activities that return only error
 
-    // Planned/experimental metadata; recorded but not automatically applied today.
-    FailureRate:  0.1,
-    TimeoutRate:  0.05,
-    MinLatency:   50 * time.Millisecond,
-    MaxLatency:   200 * time.Millisecond,
+    FailureRate: 0.1,  // Seeded chance to return an activity error
+    TimeoutRate: 0.05, // Seeded chance to return a Temporal timeout error
+
+    // Latency is recorded in ActivityCall metadata. Tempest does not sleep here;
+    // activity replacements run outside workflow virtual time in the upstream SDK.
+    MinLatency: 50 * time.Millisecond,
+    MaxLatency: 200 * time.Millisecond,
+
     CustomErrors: []error{
         errors.New("insufficient funds"),
         errors.New("invalid payment method"),
     },
 })
+
+sim.InjectActivityFault("ProcessPayment", errors.New("processor unavailable"))
 ```
 
 ### Business Invariants
@@ -214,7 +219,7 @@ Tempest creates a controlled simulation environment where:
 1. **Time is deterministic** — upstream Temporal test time triggers scheduled tick callbacks at configured intervals.
 2. **Events are ordered** - priority queue ensures consistent execution
 3. **Randomness is seeded** - same seed produces identical results  
-4. **Fault configuration/history exists** - automatic activity failure, timeout, latency, and custom-error application is follow-up work
+4. **Fault behavior is explicit** - activities registered with `RegisterActivityWithBehavior` can receive seeded failures, timeout errors, manual faults, static returns, and recorded simulated latency
 5. **Invariants are checked** - business rules are validated continuously
 
 This approach enables testing scenarios that would be nearly impossible to reproduce reliably in traditional testing environments.
