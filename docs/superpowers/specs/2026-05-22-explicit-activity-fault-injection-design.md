@@ -1,5 +1,7 @@
 # Explicit Activity Fault Injection Design
 
+> **Current status:** The latency portions of this historical design were superseded by `docs/superpowers/specs/2026-05-23-virtual-time-activity-latency-design.md` and `docs/superpowers/plans/2026-05-23-virtual-time-activity-latency.md`. `ActivityBehavior.MinLatency` and `ActivityBehavior.MaxLatency` now delay activity completion in Temporal test virtual time for supported modeled behavior.
+
 ## Summary
 
 Tempest should support practical activity fault injection while remaining compatible with upstream `go.temporal.io/sdk v1.44.0`. The supported design is explicit opt-in activity behavior registration through `RegisterActivityWithBehavior`, implemented using Temporal's public `TestWorkflowEnvironment.OnActivity` mock replacement API. Tempest will not claim transparent SDK-level interception of all activity execution.
@@ -118,7 +120,7 @@ Because activity mocks run in a separate goroutine from workflow code, call reco
 
 Manual `InjectActivityFault` already records fault history. Behavior-generated failures and timeouts should also record `FaultRecord` entries so users can inspect why a run failed.
 
-Network delay recording can remain metadata-only in this increment.
+Network delay recording remained limited to recorded metadata in this superseded increment.
 
 ## Testing Strategy
 

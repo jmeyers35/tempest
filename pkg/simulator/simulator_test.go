@@ -371,6 +371,9 @@ func TestRegisterActivityWithBehaviorLatencyLongerThanActivityTimeoutFailsWithTi
 	calls := sim.GetActivityCalls()
 	require.Len(t, calls, 1)
 	require.Equal(t, 5*time.Minute, calls[0].Latency)
+	require.Nil(t, calls[0].Result)
+	require.Error(t, calls[0].Error)
+	require.True(t, temporal.IsTimeoutError(calls[0].Error), "activity call error = %T: %v", calls[0].Error, calls[0].Error)
 }
 
 func TestRegisterActivityWithBehaviorLatencyLongerThanHeartbeatTimeoutFailsWithHeartbeatTimeout(t *testing.T) {
@@ -404,6 +407,12 @@ func TestRegisterActivityWithBehaviorLatencyLongerThanHeartbeatTimeoutFailsWithH
 	calls := sim.GetActivityCalls()
 	require.Len(t, calls, 1)
 	require.Equal(t, 5*time.Minute, calls[0].Latency)
+	require.Nil(t, calls[0].Result)
+	require.Error(t, calls[0].Error)
+	require.True(t, temporal.IsTimeoutError(calls[0].Error), "activity call error = %T: %v", calls[0].Error, calls[0].Error)
+	var callTimeoutErr *temporal.TimeoutError
+	require.ErrorAs(t, calls[0].Error, &callTimeoutErr)
+	require.Equal(t, enumspb.TIMEOUT_TYPE_HEARTBEAT, callTimeoutErr.TimeoutType())
 }
 
 func TestRegisterActivityWithBehaviorRejectsPositiveLatencyWithoutContextContext(t *testing.T) {
