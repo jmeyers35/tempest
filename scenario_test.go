@@ -3,6 +3,8 @@ package tempest
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -38,6 +40,15 @@ func activityWorkflow(ctx workflow.Context, input string) (string, error) {
 		return "", err
 	}
 	return result, nil
+}
+
+func missingActivityWorkflow(ctx workflow.Context) error {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+	})
+
+	return workflow.ExecuteActivity(ctx, "MissingActivity").Get(ctx, nil)
 }
 
 func behaviorActivity(ctx context.Context, input string) (string, error) {
@@ -128,6 +139,39 @@ func TestScenarioRunPropertyCanAssertWorkflowError(t *testing.T) {
 		WithProperty(RunProperty("expected workflow error", func(run RunResult) error {
 			require.Error(t, run.WorkflowError)
 			require.Contains(t, run.WorkflowError.Error(), "workflow failed")
+			return nil
+		})).
+		Run()
+}
+
+func TestScenarioRunFailsOnMissingActivityHarnessError(t *testing.T) {
+	if os.Getenv("TEMPEST_MISSING_ACTIVITY_HELPER") == "1" {
+		NewScenario(t, missingActivityWorkflow).
+			WithSeed(12345).
+			WithProperty(RunProperty("ignore workflow error", func(RunResult) error {
+				return nil
+			})).
+			Run()
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestScenarioRunFailsOnMissingActivityHarnessError$")
+	cmd.Env = append(os.Environ(), "TEMPEST_MISSING_ACTIVITY_HELPER=1")
+	output, err := cmd.CombinedOutput()
+
+	require.Error(t, err, "missing activity should fail the scenario before custom properties can swallow it")
+	require.Contains(t, string(output), "MissingActivity")
+}
+
+func TestScenarioRunKeepsWorkflowNameDistinctFromScenarioName(t *testing.T) {
+	NewScenario(t, successfulWorkflow).
+		WithName("payment campaign").
+		WithSeed(12345).
+		WithArgs(paymentRequest{Amount: 100}).
+		WithProperty(RunProperty("assert names", func(run RunResult) error {
+			require.Equal(t, "payment campaign", run.ScenarioName)
+			require.Contains(t, run.WorkflowName, "successfulWorkflow")
+			require.NotEqual(t, run.ScenarioName, run.WorkflowName)
 			return nil
 		})).
 		Run()

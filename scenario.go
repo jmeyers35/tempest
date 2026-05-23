@@ -8,6 +8,7 @@ import (
 	"time"
 
 	sim "github.com/jmeyers35/tempest/pkg/simulator"
+	"go.temporal.io/sdk/temporal"
 )
 
 type ScenarioT interface {
@@ -25,18 +26,19 @@ type activityBehaviorRegistration struct {
 }
 
 type Scenario struct {
-	t          ScenarioT
-	workflow   any
-	name       string
-	seed       uint64
-	runs       int
-	args       []any
-	config     SimulatorConfig
-	hasConfig  bool
-	activities []activityRegistration
-	behaviors  []activityBehaviorRegistration
-	properties []Property
-	registers  []func(*Simulator)
+	t            ScenarioT
+	workflow     any
+	name         string
+	workflowName string
+	seed         uint64
+	runs         int
+	args         []any
+	config       SimulatorConfig
+	hasConfig    bool
+	activities   []activityRegistration
+	behaviors    []activityBehaviorRegistration
+	properties   []Property
+	registers    []func(*Simulator)
 }
 
 func NewScenario(t ScenarioT, workflow any) *Scenario {
@@ -45,11 +47,13 @@ func NewScenario(t ScenarioT, workflow any) *Scenario {
 		panic("workflow must not be nil")
 	}
 
+	wfName := workflowName(workflow)
 	return &Scenario{
-		t:        t,
-		workflow: workflow,
-		name:     workflowName(workflow),
-		runs:     1,
+		t:            t,
+		workflow:     workflow,
+		name:         wfName,
+		workflowName: wfName,
+		runs:         1,
 	}
 }
 
@@ -188,8 +192,10 @@ func (s *Scenario) executeRun(t *testing.T, runIndex int, runSeed uint64) (RunRe
 
 	runErr := simulator.Run(s.workflow, s.args...)
 	workflowErr := simulator.WorkflowError()
-	if runErr != nil && workflowErr == nil {
-		return s.runResultFromSimulator(simulator, runIndex, runSeed), runErr
+	if runErr != nil {
+		if workflowErr == nil || workflowErrorIsHarnessFailure(workflowErr) {
+			return s.runResultFromSimulator(simulator, runIndex, runSeed), runErr
+		}
 	}
 
 	return s.runResultFromSimulator(simulator, runIndex, runSeed), nil
@@ -201,7 +207,7 @@ func (s *Scenario) emptyRunResult(runIndex int, runSeed uint64) RunResult {
 		RunIndex:     runIndex,
 		Seed:         runSeed,
 		Args:         append([]any(nil), s.args...),
-		WorkflowName: s.name,
+		WorkflowName: s.workflowName,
 	}
 }
 
@@ -215,6 +221,10 @@ func (s *Scenario) runResultFromSimulator(simulator *Simulator, runIndex int, ru
 	}
 	result.workflowResult = simulator.WorkflowResult
 	return result
+}
+
+func workflowErrorIsHarnessFailure(err error) bool {
+	return temporal.IsPanicError(err)
 }
 
 func workflowName(workflow any) string {
