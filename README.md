@@ -69,15 +69,13 @@ func ProcessPayment(ctx context.Context, amount int) (PaymentResult, error) {
 
 func TestPaymentScenario(t *testing.T) {
     tempest.NewScenario(t, PaymentWorkflow).
-        WithName("payment fault campaign").
+        WithName("payment happy-path campaign").
         WithSeed(12345).
         WithRuns(100).
         WithArgs(100).
         WithActivityBehavior(ProcessPayment, tempest.ActivityBehavior{
             Name:        "ProcessPayment",
             ReturnValue: PaymentResult{Status: "completed"},
-            FailureRate: 0.05,
-            TimeoutRate: 0.02,
         }).
         WithProperty(tempest.ResultProperty[PaymentResult]("payment reaches terminal status", func(run tempest.TypedRunResult[PaymentResult]) error {
             switch run.Result.Status {
@@ -97,7 +95,7 @@ Run the scenario with the Go test runner:
 go test ./...
 ```
 
-Tempest creates one subtest per run, for example `run-000_seed-...`, `run-001_seed-...`, and so on. If a run fails, the failure report includes the scenario name, run index, deterministic seed, workflow error, activity calls, injected faults, and event history.
+Tempest creates one subtest per run, for example `run-000_seed-...`, `run-001_seed-...`, and so on. If a run fails, the failure report includes the scenario name, run index, deterministic seed, workflow error, activity calls, injected faults, and recent events.
 
 ## Key Features
 
@@ -113,7 +111,7 @@ Tempest creates one subtest per run, for example `run-000_seed-...`, `run-001_se
 - Set a campaign seed with `WithSeed`
 - Run one scenario many times with `WithRuns`
 - Derive stable per-run seeds from the base seed and run index
-- Reproduce modeled activity behavior and fault choices from failure output
+- Reproduce modeled activity behavior and fault choices with the same base seed and run index
 
 ### 💥 Fault and activity behavior modeling
 
@@ -291,8 +289,9 @@ This approach enables scenario tests that would be difficult to reproduce reliab
 
 ### Debugging
 
-- **Copy the failing run seed** from the subtest or failure report.
-- **Reduce `WithRuns` temporarily** when narrowing a failure.
+- **Keep the original base `WithSeed(...)` value**; per-run seeds are derived from that base seed and the run index.
+- **Rerun the failing subtest/run index** from the failure output, for example `go test -run 'TestPaymentScenario/run-037_seed-...'`.
+- **Reduce `WithRuns` temporarily** only when the failing run index is still included.
 - **Inspect `run.Trace.ActivityCalls` and `run.Trace.Faults`** inside properties or failure output.
 - **Add focused properties incrementally** as you learn which behavior matters.
 
