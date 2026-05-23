@@ -22,7 +22,7 @@ func TestScenarioFailFastStopsAfterFirstFailingRun(t *testing.T) {
 	require.Error(t, err)
 	text := string(output)
 	require.Contains(t, text, "run-000_seed-")
-	require.NotContains(t, text, "run-001_seed-")
+	require.NotContains(t, text, "later run executed after fail-fast")
 	require.Contains(t, text, "property \"fails first run\" failed")
 }
 
@@ -39,7 +39,7 @@ func TestScenarioFailFastHelper(t *testing.T) {
 			if run.RunIndex == 0 {
 				return errors.New("first run failed")
 			}
-			return nil
+			return errors.New("later run executed after fail-fast")
 		})).
 		Run()
 }
